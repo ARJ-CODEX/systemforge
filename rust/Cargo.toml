@@ -1,0 +1,12 @@
+[package]
+name = "systemforge-scan"
+version = "1.0.0"
+edition = "2021"
+license = "LicenseRef-A.R.J"
+description = "Fast directory size and largest-file scanner for SystemForge by A.R.J"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
