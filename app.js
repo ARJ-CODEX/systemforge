@@ -1,6 +1,15 @@
 'use strict';
 const api = window.systemForge;
 const $ = s => document.querySelector(s);
+/* CSP style-src 'self' blocks inline style attributes, so bar widths are
+   carried in data-pct and applied through CSSOM as a custom property. */
+function paintBars() {
+  document.querySelectorAll('[data-pct]').forEach(el => {
+    const v = Math.min(100, Math.max(0, Number(el.dataset.pct) || 0));
+    el.style.setProperty('--pct', `${v}%`);
+  });
+}
+new MutationObserver(paintBars).observe(document.documentElement, { childList: true, subtree: true });
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function fmtBytes(n) {
@@ -35,6 +44,49 @@ function toast(msg) {
 }
 function loading(label) {
   $('#content').innerHTML = `<div class="loading"><div class="spinner"></div><span>${esc(label)}</span></div>`;
+}
+/* Table re-render guard (GameBoostForge lesson): rebuilding a table on
+   every refresh/filter keystroke destroys the focused button/checkbox
+   and scroll position. Skip the rebuild when the rendered signature is
+   unchanged; when it does change, preserve focus, checked state, and
+   scroll across the rebuild. */
+const tableSignatures = new Map();
+function focusKey(el) {
+  const d = el.dataset || {};
+  if (d.kill) return `kill:${d.kill}`;
+  if (d.unit) return `unit:${d.unit}:${d.action}`;
+  if (d.file) return `file:${d.file}`;
+  return el.id ? `id:${el.id}` : `${el.tagName}:${el.textContent}`;
+}
+function renderTableGuarded(key, container, signature, buildHtml, bind) {
+  if (!container) return false;
+  if (tableSignatures.get(key) === signature && container.childElementCount) return false;
+  tableSignatures.set(key, signature);
+  const active = document.activeElement;
+  const activeKey = active && container.contains(active) ? focusKey(active) : null;
+  const checked = new Map();
+  container.querySelectorAll('input[type=checkbox]')
+    .forEach(cb => checked.set(focusKey(cb), cb.checked));
+  const scrollY = window.scrollY, containerScroll = container.scrollTop;
+  container.innerHTML = buildHtml();
+  if (bind) bind();
+  container.querySelectorAll('input[type=checkbox]').forEach(cb => {
+    const k = focusKey(cb);
+    if (checked.has(k)) cb.checked = checked.get(k);
+  });
+  if (activeKey) {
+    const next = [...container.querySelectorAll('button, input, select, [tabindex]')]
+      .find(el => focusKey(el) === activeKey);
+    if (next) next.focus({ preventScroll: true });
+  }
+  container.scrollTop = containerScroll;
+  window.scrollTo(window.scrollX, scrollY);
+  return true;
+}
+function truncatedNotice(shown, total, limit, noun) {
+  return total > shown
+    ? `<p class="muted-text">Showing ${shown} of ${total} ${noun} (list capped at ${limit}); refine the filter to see the rest.</p>`
+    : '';
 }
 function confirmModal(title, bodyHtml, confirmLabel, danger) {
   return new Promise(resolve => {
@@ -78,7 +130,7 @@ async function viewOverview() {
     const offset = circumference * (1 - s.health / 100);
     const meter = (label, pct, sub) => `<div class="card"><h3>${label}</h3>
       <div class="big">${pct.toLocaleString('en-US')}%</div><div class="sub">${esc(sub)}</div>
-      <div class="meter"><i style="width:${Math.min(100, pct)}%"></i></div></div>`;
+      <div class="meter"><i data-pct="${Math.min(100, pct)}"></i></div></div>`;
     $('#content').innerHTML = `
       <div class="card hero">
         <div class="ring"><svg width="168" height="168">
@@ -90,19 +142,19 @@ async function viewOverview() {
           <div class="center"><div class="score" id="healthScore">${s.health}</div><div class="label">Health score</div></div>
         </div>
         <div>
-          <div class="big" style="font-size:24px;font-weight:750">${esc(s.hostname)}</div>
+          <div class="big big24">${esc(s.hostname)}</div>
           <div class="sub">${esc(s.osName)} · kernel ${esc(s.kernel)} · ${esc(s.arch)}</div>
           <div class="sub">${esc(s.cpuModel)} · ${s.cores} cores · up ${fmtUptime(s.uptimeSec)}</div>
           <div class="sub">Load ${s.load.map(v => v.toFixed(2)).join(' / ')}
             ${s.tempC != null ? ` · ${s.tempC.toLocaleString('en-US')} °C` : ''}
             ${s.batteryPercent != null ? ` · Battery ${s.batteryPercent}%${s.charging ? ' (charging)' : ''}` : ''}</div>
-          <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap">
+          <div class="mt14 flex-gap">
             <button class="btn" id="goCleaner">Scan for cleanup</button>
             <button class="btn ghost" id="openHome">Open home folder</button>
           </div>
         </div>
       </div>
-      <div class="grid" style="margin-top:16px">
+      <div class="grid mt16">
         ${meter('Processor', s.cpuPercent, `${s.cores} cores`)}
         ${meter('Memory', s.memPercent, `${fmtBytes(s.memUsed)} of ${fmtBytes(s.memTotal)}`)}
         ${meter('Root disk', s.diskPercent, 'Main filesystem')}
@@ -110,12 +162,12 @@ async function viewOverview() {
           <div class="sub">${s.failedServices ? 'Review them in Services' : 'All services healthy'}</div></div>
         <div class="card"><h3>Swap</h3><div class="big">${s.swapTotal ? fmtBytes(s.swapUsed) : 'Off'}</div>
           <div class="sub">${s.swapTotal ? 'of ' + fmtBytes(s.swapTotal) : 'No swap configured'}</div></div>
-        <div class="card"><h3>Signed in as</h3><div class="big" style="font-size:22px">${esc(s.user)}</div>
+        <div class="card"><h3>Signed in as</h3><div class="big big22">${esc(s.user)}</div>
           <div class="sub">${esc(s.home)}</div></div>
       </div>
-      <div class="card" style="margin-top:16px"><h3>Filesystems</h3>
+      <div class="card mt16"><h3>Filesystems</h3>
         ${s.disks.map(d => `<div class="bar-row"><span class="name">${esc(d.mount)}</span>
-          <span class="meter"><i style="width:${Math.min(100, d.percent)}%"></i></span>
+          <span class="meter"><i data-pct="${Math.min(100, d.percent)}"></i></span>
           <span>${d.percent.toLocaleString('en-US')}% · ${fmtBytes(d.avail)} free</span></div>`).join('') || '<div class="empty">No filesystems reported.</div>'}
       </div>`;
     $('#goCleaner').onclick = () => show('cleaner');
@@ -134,7 +186,7 @@ async function viewCleaner(rescan) {
   $('#content').innerHTML = `
     <div class="toolbar">
       <strong>${fmtBytes(total)} can be reviewed</strong>
-      <span class="sub" style="color:var(--muted)">Nothing is removed until you confirm the exact list.</span>
+      <span class="sub muted-text">Nothing is removed until you confirm the exact list.</span>
       <span class="spacer"></span>
       <button class="btn ghost" id="rescan">Rescan</button>
       <button class="btn danger" id="cleanBtn" disabled>Clean selected</button>
@@ -146,9 +198,10 @@ async function viewCleaner(rescan) {
         <input type="checkbox" id="ci-${ci}-${ii}" data-cat="${ci}" data-item="${ii}">
         <label for="ci-${ci}-${ii}">${esc(item.label)}
           ${item.path ? `<span class="path">${esc(item.path)}</span>` : ''}
-          ${item.files ? `<span class="path">${item.files.toLocaleString('en-US')} files</span>` : ''}</label>
+          ${item.files ? `<span class="path">${item.files.toLocaleString('en-US')} files</span>` : ''}
+          ${item.truncated ? '<span class="path">Size is a lower bound: this folder was too large to measure fully.</span>' : ''}</label>
         <span class="size">${fmtBytes(item.bytes)}</span></div>`).join('')
-        : '<div class="empty" style="padding:18px">Nothing to clean here.</div>'}
+        : '<div class="empty pad18">Nothing to clean here.</div>'}
     </div>`).join('')}`;
   const update = () => {
     const chosen = selectedCleanItems();
@@ -193,13 +246,16 @@ async function viewDisk() {
     if (current !== 'disk') return;
     const max = Math.max(1, ...d.folders.map(f => f.bytes));
     $('#content').innerHTML = `
-      <div class="toolbar"><span style="color:var(--muted)">Measured with: ${esc(d.engine)}. Read-only view.</span>
+      <div class="toolbar"><span class="muted-text">Measured with: ${esc(d.engine)}. Read-only view.</span>
       <span class="spacer"></span><button class="btn ghost" id="openHome2">Open home folder</button></div>
       <div class="card"><h3>Home folders</h3>
+      ${d.foldersTruncated ? `<p class="muted-text">Showing the ${d.folders.length} largest of ${d.foldersTotal} home entries (list capped at ${d.foldersLimit}).</p>` : ''}
+      ${d.sizesTruncated ? '<p class="muted-text">Some folder sizes are lower bounds: a folder was too large to measure fully.</p>' : ''}
       ${d.folders.map(f => `<div class="bar-row"><span class="name">${esc(f.label)}</span>
-        <span class="meter"><i style="width:${Math.round(100 * f.bytes / max)}%"></i></span>
+        <span class="meter"><i data-pct="${Math.round(100 * f.bytes / max)}"></i></span>
         <span>${fmtBytes(f.bytes)}</span></div>`).join('') || '<div class="empty">No folders measured.</div>'}</div>
-      <div class="card" style="margin-top:16px"><h3>Largest files</h3>
+      <div class="card mt16"><h3>Largest files</h3>
+      ${d.largestTruncated ? `<p class="muted-text">Showing the ${d.largestLimit} largest files; there may be more large files beyond this list.</p>` : ''}
       ${d.largest.length ? `<table><thead><tr><th>File</th><th>Size</th></tr></thead><tbody>
         ${d.largest.map(f => `<tr><td class="mono">${esc(f.path)}</td><td>${fmtBytes(f.bytes)}</td></tr>`).join('')}
         </tbody></table>` : '<div class="empty">No large files found.</div>'}</div>`;
@@ -218,25 +274,30 @@ async function viewServices() {
       <label><input type="checkbox" id="failedOnly"> Failed only</label>
     </div><div id="svcBody"><div class="loading"><div class="spinner"></div><span>Loading services…</span></div></div>`;
   $('#scopeSel').onchange = e => { serviceScope = e.target.value; viewServices(); };
-  let rows = [];
-  try { rows = await api.services(serviceScope); }
+  let rows = [], svcTruncated = false;
+  try { const data = await api.services(serviceScope); rows = data.rows || []; svcTruncated = !!data.truncated; }
   catch (e) { $('#svcBody').innerHTML = `<div class="empty">Could not list services.<br>${esc(e.message)}</div>`; return; }
   const render = () => {
     const q = ($('#svcSearch').value || '').toLowerCase();
     const failedOnly = $('#failedOnly').checked;
-    const shown = rows.filter(r => (!failedOnly || r.active === 'failed') &&
-      (!q || r.unit.toLowerCase().includes(q) || r.description.toLowerCase().includes(q))).slice(0, 250);
-    $('#svcBody').innerHTML = shown.length ? `<div class="card" style="padding:6px 10px"><table>
+    const filtered = rows.filter(r => (!failedOnly || r.active === 'failed') &&
+      (!q || r.unit.toLowerCase().includes(q) || r.description.toLowerCase().includes(q)));
+    const shown = filtered.slice(0, 250);
+    const signature = JSON.stringify([serviceScope, q, failedOnly, shown, filtered.length, svcTruncated]);
+    renderTableGuarded('services', $('#svcBody'), signature, () =>
+      (svcTruncated ? '<p class="muted-text">The service list output was truncated by a size cap; some services may be missing.</p>' : '') +
+      truncatedNotice(shown.length, filtered.length, 250, 'matching services') +
+      (shown.length ? `<div class="card card-pad"><table>
       <thead><tr><th>Service</th><th>State</th><th>Enabled</th><th>Actions</th></tr></thead><tbody>
-      ${shown.map(r => `<tr><td><span class="mono">${esc(r.unit)}</span><br><span style="color:var(--muted);font-size:13px">${esc(r.description)}</span></td>
+      ${shown.map(r => `<tr><td><span class="mono">${esc(r.unit)}</span><br><span class="small-muted">${esc(r.description)}</span></td>
         <td><span class="pill ${r.active === 'active' ? 'ok' : r.active === 'failed' ? 'bad' : 'dim'}">${esc(r.active)} · ${esc(r.sub)}</span></td>
         <td><span class="pill ${r.enabled === 'enabled' ? 'ok' : 'dim'}">${esc(r.enabled)}</span></td>
         <td><div class="row-actions">
           ${['start', 'stop', 'restart', 'enable', 'disable'].map(a =>
             `<button class="btn ghost small" data-unit="${esc(r.unit)}" data-action="${a}">${a[0].toUpperCase() + a.slice(1)}</button>`).join('')}
         </div></td></tr>`).join('')}
-      </tbody></table></div>` : '<div class="empty">No services match.</div>';
-    document.querySelectorAll('[data-unit]').forEach(b => b.onclick = async () => {
+      </tbody></table></div>` : '<div class="empty">No services match.</div>'),
+    () => document.querySelectorAll('[data-unit]').forEach(b => b.onclick = async () => {
       const ok = await confirmModal(`${b.dataset.action} service?`,
         `<p><span class="mono">${esc(b.dataset.unit)}</span> (${serviceScope}) will be ${esc(b.dataset.action)}ed` +
         `${serviceScope === 'system' ? ' after administrator approval' : ''}.</p>`,
@@ -244,7 +305,7 @@ async function viewServices() {
       if (!ok) return;
       try { await api.serviceAction(serviceScope, b.dataset.unit, b.dataset.action); toast('Service updated.'); viewServices(); }
       catch (e) { toast(e.message); }
-    });
+    }));
   };
   $('#svcSearch').oninput = render;
   $('#failedOnly').onchange = render;
@@ -257,27 +318,29 @@ async function viewStartup() {
     const rows = await api.startup();
     if (current !== 'startup') return;
     $('#content').innerHTML = `
-      <div class="toolbar"><span style="color:var(--muted)">Toggling writes a user override; system entries stay untouched.</span>
+      <div class="toolbar"><span class="muted-text">Toggling writes a user override; system entries stay untouched.</span>
       <span class="spacer"></span><input type="search" id="startSearch" placeholder="Filter…" aria-label="Filter startup apps"></div>
       <div id="startBody"></div>`;
     const render = () => {
       const q = ($('#startSearch').value || '').toLowerCase();
       const shown = rows.filter(r => !q || r.name.toLowerCase().includes(q) || r.exec.toLowerCase().includes(q));
-      $('#startBody').innerHTML = shown.length ? `<div class="card" style="padding:6px 10px"><table>
+      const signature = JSON.stringify([q, shown]);
+      renderTableGuarded('startup', $('#startBody'), signature, () =>
+        shown.length ? `<div class="card card-pad"><table>
         <thead><tr><th>Application</th><th>Source</th><th>State</th><th></th></tr></thead><tbody>
-        ${shown.map(r => `<tr><td><strong>${esc(r.name)}</strong><br><span class="mono" style="color:var(--muted)">${esc(r.exec)}</span></td>
+        ${shown.map(r => `<tr><td><strong>${esc(r.name)}</strong><br><span class="mono muted-text">${esc(r.exec)}</span></td>
           <td><span class="pill dim">${esc(r.scope)}</span></td>
           <td><span class="pill ${r.enabled ? 'ok' : 'warn'}">${r.enabled ? 'Starts at login' : 'Disabled'}</span></td>
           <td><button class="btn ghost small" data-file="${esc(r.file)}" data-enabled="${r.enabled}">${r.enabled ? 'Disable' : 'Enable'}</button></td></tr>`).join('')}
-        </tbody></table></div>` : '<div class="empty">No startup applications found.</div>';
-      document.querySelectorAll('[data-file]').forEach(b => b.onclick = async () => {
+        </tbody></table></div>` : '<div class="empty">No startup applications found.</div>',
+      () => document.querySelectorAll('[data-file]').forEach(b => b.onclick = async () => {
         const enable = b.dataset.enabled !== 'true';
         const ok = await confirmModal(enable ? 'Enable at login?' : 'Disable at login?',
           `<p><span class="mono">${esc(b.dataset.file)}</span> will ${enable ? 'start' : 'not start'} when you log in.</p>`, 'Confirm', false);
         if (!ok) return;
         try { await api.startupToggle(b.dataset.file, enable); toast('Startup updated.'); viewStartup(); }
         catch (e) { toast(e.message); }
-      });
+      }));
     };
     $('#startSearch').oninput = render;
     render();
@@ -288,29 +351,34 @@ async function viewProcesses() {
   $('#content').innerHTML = `
     <div class="toolbar"><input type="search" id="procSearch" placeholder="Filter processes…" aria-label="Filter processes">
     <label><input type="checkbox" id="autoRefresh"> Auto-refresh</label>
-    <span style="color:var(--muted)">Processor share is averaged over process lifetime.</span></div>
+    <span class="muted-text">Processor share is averaged over process lifetime.</span></div>
     <div id="procBody"><div class="loading"><div class="spinner"></div><span>Reading processes…</span></div></div>`;
-  let rows = [];
+  let rows = [], procTotal = 0, procTruncated = false;
   const render = () => {
     const q = ($('#procSearch')?.value || '').toLowerCase();
-    const shown = rows.filter(r => !q || r.name.toLowerCase().includes(q) || r.command.toLowerCase().includes(q)).slice(0, 80);
+    const filtered = rows.filter(r => !q || r.name.toLowerCase().includes(q) || r.command.toLowerCase().includes(q));
+    const shown = filtered.slice(0, 80);
     const body = $('#procBody'); if (!body) return;
-    body.innerHTML = shown.length ? `<div class="card" style="padding:6px 10px"><table>
+    const signature = JSON.stringify([q, shown, filtered.length, procTotal, procTruncated]);
+    renderTableGuarded('processes', body, signature, () =>
+      (procTruncated ? `<p class="muted-text">Showing the ${rows.length} busiest of ${procTotal} processes (list capped at 120); quieter processes are not listed.</p>` : '') +
+      truncatedNotice(shown.length, filtered.length, 80, 'matching processes') +
+      (shown.length ? `<div class="card card-pad"><table>
       <thead><tr><th>Process</th><th>PID</th><th>CPU</th><th>Memory</th><th></th></tr></thead><tbody>
-      ${shown.map(r => `<tr><td><strong>${esc(r.name)}</strong><br><span class="mono" style="color:var(--muted)">${esc(r.command)}</span></td>
+      ${shown.map(r => `<tr><td><strong>${esc(r.name)}</strong><br><span class="mono muted-text">${esc(r.command)}</span></td>
         <td>${r.pid}</td><td>${r.cpuPercent.toLocaleString('en-US')}%</td><td>${fmtBytes(r.rss)}</td>
         <td>${r.mine ? `<button class="btn ghost small" data-kill="${r.pid}" data-name="${esc(r.name)}">End</button>` : '<span class="pill dim">system</span>'}</td></tr>`).join('')}
-      </tbody></table></div>` : '<div class="empty">No processes match.</div>';
-    document.querySelectorAll('[data-kill]').forEach(b => b.onclick = async () => {
+      </tbody></table></div>` : '<div class="empty">No processes match.</div>'),
+    () => document.querySelectorAll('[data-kill]').forEach(b => b.onclick = async () => {
       const ok = await confirmModal('End process?',
         `<p><strong>${esc(b.dataset.name)}</strong> (PID ${esc(b.dataset.kill)}) will receive a termination signal. Unsaved work in it may be lost.</p>`,
         'End process', true);
       if (!ok) return;
       try { await api.processKill(Number(b.dataset.kill)); toast('Termination signal sent.'); load(); }
       catch (e) { toast(e.message); }
-    });
+    }));
   };
-  const load = async () => { try { rows = await api.processes(); render(); } catch (e) { toast(e.message); } };
+  const load = async () => { try { const data = await api.processes(); rows = data.rows || []; procTotal = data.total || rows.length; procTruncated = !!data.truncated; render(); } catch (e) { toast(e.message); } };
   $('#procSearch').oninput = render;
   $('#autoRefresh').onchange = e => {
     clearInterval(refreshTimer);
@@ -327,13 +395,15 @@ async function viewLogs() {
     $('#content').innerHTML = `
       <div class="grid">
         <div class="card"><h3>Installed packages</h3><div class="big">${pkgs.deb == null ? '—' : pkgs.deb.toLocaleString('en-US')}</div><div class="sub">Debian packages</div></div>
-        <div class="card"><h3>Upgrades available</h3><div class="big">${pkgs.upgradable.length.toLocaleString('en-US')}</div><div class="sub">From local package lists</div></div>
+        <div class="card"><h3>Upgrades available</h3><div class="big">${(pkgs.upgradableTotal != null ? pkgs.upgradableTotal : pkgs.upgradable.length).toLocaleString('en-US')}</div><div class="sub">From local package lists</div></div>
         <div class="card"><h3>Snap / Flatpak</h3><div class="big">${pkgs.snap == null ? '—' : pkgs.snap} / ${pkgs.flatpak == null ? '—' : pkgs.flatpak}</div><div class="sub">Installed applications</div></div>
       </div>
-      ${pkgs.upgradable.length ? `<div class="card" style="margin-top:16px"><h3>Packages with upgrades</h3>
-        <p class="mono" style="word-break:break-word">${pkgs.upgradable.map(esc).join(', ')}</p>
-        <p style="color:var(--muted)">Install upgrades with your system software updater. SystemForge never installs packages itself.</p></div>` : ''}
-      <div class="card" style="margin-top:16px"><h3>Recent user-journal warnings</h3>
+      ${pkgs.upgradable.length ? `<div class="card mt16"><h3>Packages with upgrades</h3>
+        <p class="mono break-word">${pkgs.upgradable.map(esc).join(', ')}</p>
+        ${pkgs.upgradableTruncated ? `<p class="muted-text">Showing ${pkgs.upgradable.length} of ${pkgs.upgradableTotal} packages with upgrades (list capped at ${pkgs.upgradableLimit}).</p>` : ''}
+        <p class="muted-text">Install upgrades with your system software updater. SystemForge never installs packages itself.</p></div>` : ''}
+      <div class="card mt16"><h3>Recent user-journal warnings</h3>
+      ${logs.truncated ? `<p class="muted-text">Showing the most recent ${logs.limit} warnings; older warnings are not listed.</p>` : ''}
       ${logs.error ? `<div class="empty">${esc(logs.error)}</div>`
         : `<pre class="logs">${logs.lines.map(esc).join('\n') || 'No warnings recorded.'}</pre>`}</div>`;
   } catch (e) { $('#content').innerHTML = `<div class="empty">Could not read logs.<br>${esc(e.message)}</div>`; }
@@ -370,3 +440,82 @@ motionBox.onchange = () => {
 window.addEventListener('beforeunload', () => clearInterval(refreshTimer));
 buildNav();
 show('overview');
+
+/* ---------- Back law (2026-12-17) ----------
+   Internal Back/navigation is immediate unless unsaved changes or a running
+   operation would be lost; then a clear Keep/Discard (or Stay/Cancel)
+   choice is shown. The renderer also reports dirty/running state to the
+   main process, which asks Stay / Exit before the window closes. */
+function backLawConfirm({ title, body, keepLabel = 'Keep editing', discardLabel = 'Discard' }) {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.setAttribute('role', 'alertdialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', title);
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;' +
+      'align-items:center;justify-content:center;padding:18px;box-sizing:border-box;' +
+      'background:rgba(0,0,0,.72)';
+    const card = document.createElement('div');
+    card.style.cssText = 'box-sizing:border-box;width:min(440px,92vw);max-height:88vh;overflow:auto;' +
+      'background:linear-gradient(160deg,#1c1a17,#0a0a0c 55%);color:#f5efe2;' +
+      'border:1px solid #e8b33c;border-radius:16px;padding:22px;' +
+      'box-shadow:0 18px 50px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.14);' +
+      'font:15px/1.5 system-ui,sans-serif';
+    const h = document.createElement('h2');
+    h.textContent = title;
+    h.style.cssText = 'margin:0 0 10px;font-size:19px;color:#ffd977;overflow-wrap:anywhere';
+    const p = document.createElement('p');
+    p.textContent = body;
+    p.style.cssText = 'margin:0 0 18px;color:#e8e0cd;overflow-wrap:anywhere';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap';
+    const keep = document.createElement('button');
+    keep.type = 'button'; keep.textContent = keepLabel;
+    keep.style.cssText = 'min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;' +
+      'background:transparent;color:#ffd977;border:1px solid #e8b33c;font:inherit;font-weight:600';
+    const discard = document.createElement('button');
+    discard.type = 'button'; discard.textContent = discardLabel;
+    discard.style.cssText = 'min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;' +
+      'background:linear-gradient(160deg,#ff4d55,#b3001b);color:#fff;border:1px solid #ff8a90;' +
+      'font:inherit;font-weight:700;box-shadow:inset 0 1px 0 rgba(255,255,255,.35)';
+    const done = value => {
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      resolve(value);
+    };
+    const onKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    keep.addEventListener('click', () => done(false));
+    discard.addEventListener('click', () => done(true));
+    overlay.addEventListener('click', e => { if (e.target === overlay) done(false); });
+    row.append(keep, discard);
+    card.append(h, p, row);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    keep.focus();
+  });
+}
+let __backLawLastState = '';
+function backLawReport(bridge, dirty, running, detail) {
+  const state = { dirty: !!dirty, running: !!running, detail: detail || '' };
+  const key = JSON.stringify(state);
+  if (key === __backLawLastState) return;
+  __backLawLastState = key;
+  try {
+    if (bridge && typeof bridge.reportExitState === 'function') bridge.reportExitState(state);
+  } catch { /* main process also tracks running work itself */ }
+}
+function backLawWatch(bridge, check) {
+  const tick = () => {
+    try {
+      const r = check() || {};
+      backLawReport(bridge, r.dirty, r.running, r.detail);
+    } catch { /* a transient DOM state must never break the app */ }
+  };
+  tick();
+  setInterval(tick, 600);
+}
+
+backLawWatch(window.systemForge, () => ({}));

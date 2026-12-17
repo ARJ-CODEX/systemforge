@@ -1,6 +1,7 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('systemForge', {
+  reportExitState: state => { ipcRenderer.invoke('back-law:state', state).catch(() => {}); },
   snapshot: () => ipcRenderer.invoke('sf:snapshot'),
   cleanerScan: () => ipcRenderer.invoke('sf:cleaner-scan'),
   cleanerPlan: items => ipcRenderer.invoke('sf:cleaner-plan', { items }),

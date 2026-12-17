@@ -28,6 +28,9 @@
     ],
     "files": [
       "main.js",
+      "back-law.js",
+      "run-child.js",
+      "job-claim.js",
       "preload.js",
       "core.js",
       "index.html",
@@ -87,6 +90,6 @@
     "start": "electron .",
     "test": "node --test tests/*.test.mjs"
   },
-  "version": "1.0.0",
+  "version": "1.0.1",
   "desktopName": "SystemForge"
 }

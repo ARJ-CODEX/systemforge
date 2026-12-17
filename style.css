@@ -61,7 +61,7 @@ header p{margin:0;color:var(--muted)}
 .ring .score{font-size:46px;font-weight:800;line-height:1}
 .ring .label{color:var(--muted);font-size:13px}
 .meter{height:9px;background:#26262e;border-radius:99px;overflow:hidden;margin-top:10px}
-.meter>i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--gold),var(--red2));
+.meter>i{display:block;height:100%;width:var(--pct,0%);border-radius:99px;background:linear-gradient(90deg,var(--gold),var(--red2));
   transition:width .7s cubic-bezier(.22,1,.36,1)}
 .toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:6px 0 16px}
 .toolbar .spacer{flex:1}
@@ -127,3 +127,25 @@ body.reduced-motion *,body.reduced-motion *::before,body.reduced-motion *::after
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.001s!important;transition-duration:.001s!important}
 }
+
+/* CSP-safe utilities (inline style attributes are blocked by style-src 'self') */
+.mt14{margin-top:14px}.mt16{margin-top:16px}
+.flex-gap{display:flex;gap:10px;flex-wrap:wrap}
+.big24{font-size:24px;font-weight:750}.big22{font-size:22px}
+.muted-text{color:var(--muted)}.small-muted{color:var(--muted);font-size:13px}
+.pad18{padding:18px}.card-pad{padding:6px 10px}.break-word{word-break:break-word}
+
+/* Overflow hardening (2026-12-17 audit): long hostnames, users, paths and
+   oversized numbers must wrap inside their frames at every window size. */
+.card,.grid>*,.hero>div:not(.ring),.cat-head>div,.bar-row>*{min-width:0}
+.card .big,.card .sub,.hero .big,.sub,.cat-head h3,.cat-head p,.modal p,.modal h2,
+.modal .list,.mono,.guide p,.guide h3,header h1,header p,#toast{overflow-wrap:anywhere}
+.hero>div:not(.ring){flex:1 1 260px}
+.cat-head .bytes,.item .size{flex:0 0 auto}
+.item label{overflow-wrap:anywhere}
+.bar-row span:last-child{overflow-wrap:anywhere;text-align:right}
+th,td{overflow-wrap:anywhere}
+.pill{max-width:100%;overflow-wrap:anywhere}
+.btn{max-width:100%;overflow-wrap:anywhere}
+input[type=search],select{min-width:min(200px,100%);max-width:100%}
+.grid{grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr))}

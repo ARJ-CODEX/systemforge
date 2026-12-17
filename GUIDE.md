@@ -1,5 +1,7 @@
 # SystemForge User Guide
 
+Version 1.0.1. Download: https://github.com/ARJ-CODEX/systemforge/releases
+
 SystemForge by A.R.J is a native Ubuntu/Linux desktop application for system
 health, safe cleaning, disk analysis, services, startup applications,
 processes, journal warnings, and package state.
@@ -99,3 +101,7 @@ checkout or wallet address is shown before then.
 
 A verified bug reporter may opt in to be credited by chosen display name and
 GitHub profile as a development contributor. A.R.J remains the owner.
+
+## Closing the app and unsaved changes
+
+Closing the SystemForge window always asks Stay or Exit first, so the app never closes by accident from its main screen. The question is stronger when there are unsaved changes or work is running, and choosing Stay leaves everything untouched. Moving between views is immediate. After you confirm Exit, SystemForge stops its own helper processes and waits for cleanup, so no zombie or orphaned processes are left behind. Your saved data and settings are preserved.
