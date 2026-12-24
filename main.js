@@ -40,14 +40,16 @@ async function snapshot() {
   const mem = core.parseMeminfo(await readText('/proc/meminfo'));
   const df = await run('df', ['-P', '-B1']);
   const disks = core.parseDf(df.out);
-  const rootDisk = disks.find(d => d.mount === '/') || disks[0] || { percent: 0 };
+  const rootDisk = disks.find(d => d.mount === '/') || disks[0] || null;
   let batteryPercent = null, charging = false;
   try {
     for (const name of await fsp.readdir('/sys/class/power_supply')) {
       const base = `/sys/class/power_supply/${name}`;
       const type = (await readText(`${base}/type`)).trim();
       if (type !== 'Battery') continue;
-      batteryPercent = Number((await readText(`${base}/capacity`)).trim()) || null;
+      const capacity = Number((await readText(`${base}/capacity`)).trim());
+      batteryPercent = Number.isFinite(capacity) && capacity >= 0 && capacity <= 100
+        ? capacity : null;
       charging = /Charging|Full/.test(await readText(`${base}/status`));
     }
   } catch {}
@@ -56,11 +58,16 @@ async function snapshot() {
     for (const name of await fsp.readdir('/sys/class/thermal')) {
       if (!name.startsWith('thermal_zone')) continue;
       const v = Number((await readText(`/sys/class/thermal/${name}/temp`)).trim());
-      if (v > 0) tempC = Math.max(tempC || 0, Math.round(v / 100) / 10);
+      const celsius = Math.round(v / 100) / 10;
+      if (Number.isFinite(celsius) && celsius > 0 && celsius < 150)
+        tempC = Math.max(tempC || 0, celsius);
     }
   } catch {}
   const failed = await run('systemctl', ['--failed', '--no-legend', '--plain'], 8000);
-  const failedCount = failed.out.split('\n').filter(l => l.includes('.service')).length;
+  /* null (unknown), never 0, when systemctl itself failed: reporting
+     "all services healthy" without evidence is a false success. */
+  const failedCount = failed.code === 0
+    ? failed.out.split('\n').filter(l => l.includes('.service')).length : null;
   const osRelease = await readText('/etc/os-release');
   const pretty = (osRelease.match(/^PRETTY_NAME="?([^"\n]+)/m) || [])[1] || 'Linux';
   const data = {
@@ -68,10 +75,12 @@ async function snapshot() {
     cpuModel: (os.cpus()[0] || {}).model || 'CPU', cores: os.cpus().length,
     cpuPercent: Math.round(core.cpuPercent(cpuA, cpuB) * 10) / 10,
     memTotal: mem.total, memUsed: mem.used,
-    memPercent: mem.total ? Math.round(1000 * mem.used / mem.total) / 10 : 0,
+    memPercent: mem.total ? Math.min(100, Math.round(1000 * mem.used / mem.total) / 10) : null,
     swapTotal: mem.swapTotal, swapUsed: mem.swapUsed,
     load: os.loadavg(), uptimeSec: Math.floor(os.uptime()),
-    disks, diskPercent: rootDisk.percent, batteryPercent, charging, tempC,
+    /* null (unknown), never 0, when df failed: a 0% root disk would be
+       a false "plenty of space" reading. */
+    disks, diskPercent: rootDisk ? rootDisk.percent : null, batteryPercent, charging, tempC,
     failedServices: failedCount, home: HOME, user: os.userInfo().username,
   };
   data.health = core.healthScore({ ...data, load1: data.load[0] });
@@ -82,9 +91,14 @@ async function dirSizes(paths) {
   const bin = scannerPath();
   if (bin && paths.length) {
     const r = await run(bin, ['sizes', ...paths], 120000);
-    if (r.code === 0) {
+    if (r.code === 0 && !r.truncated) {
       const rows = r.out.trim().split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
-      if (rows.length) return rows;
+      /* Accept scanner rows only when complete and sane; a partial or
+         corrupt result must fall back, never silently drop folders. */
+      const complete = rows.length === paths.length && rows.every((row, i) =>
+        row.path === paths[i] && Number.isFinite(row.bytes) && row.bytes >= 0 &&
+        Number.isFinite(row.files) && row.files >= 0);
+      if (complete) return rows.map(row => ({ ...row, truncated: !!row.truncated }));
     }
   }
   // Node fallback: bounded walk, symlinks never followed.
@@ -130,7 +144,8 @@ async function cleanerScan() {
   let trashItems = [];
   for (const d of trashDirs) {
     try {
-      const names = (await fsp.readdir(d)).map(n => path.join(d, n));
+      const names = (await fsp.readdir(d, { withFileTypes: true }))
+        .filter(e => !e.isSymbolicLink()).map(e => path.join(d, e.name));
       trashItems.push(...(await dirSizes(names)).map(r => ({
         id: r.path, label: path.basename(r.path), path: r.path, bytes: r.bytes, files: r.files, truncated: !!r.truncated, kind: 'path' })));
     } catch {}
@@ -147,13 +162,28 @@ async function cleanerScan() {
     { id: 'apt', title: 'Package cache', description: 'Downloaded package files. Cleaning needs administrator approval.',
       items: aptSizes[0] && aptSizes[0].bytes ? [{ id: 'apt-clean', label: 'Clean package cache', bytes: aptSizes[0].bytes, files: aptSizes[0].files, kind: 'apt' }] : [] },
   ];
-  for (const c of categories) c.bytes = c.items.reduce((a, i) => a + i.bytes, 0);
+  for (const c of categories) {
+    c.bytes = c.items.reduce((a, i) => a + i.bytes, 0);
+    /* Cap the rendered/IPC list to the largest items; the cap and the
+       true total are reported so nothing is silently hidden. Cleaning
+       the shown items and rescanning reveals the next batch. */
+    c.items = core.sortBySizeDesc(c.items);
+    c.totalItems = c.items.length;
+    c.itemLimit = 500;
+    c.truncated = c.items.length > c.itemLimit;
+    if (c.truncated) c.items = c.items.slice(0, c.itemLimit);
+  }
   return categories;
 }
 
 function makePlan(items) {
+  /* Prune expired plans and cap the map: repeated plan creation must not
+     grow main-process memory without bound. */
+  const now = Date.now();
+  for (const [key, plan] of plans) if (plan.expires < now) plans.delete(key);
+  while (plans.size >= 20) plans.delete(plans.keys().next().value);
   const id = crypto.randomBytes(16).toString('hex');
-  plans.set(id, { items, expires: Date.now() + 5 * 60 * 1000 });
+  plans.set(id, { items, expires: now + 5 * 60 * 1000 });
   return id;
 }
 async function executePlan(planId) {
@@ -162,7 +192,7 @@ async function executePlan(planId) {
   const plan = plans.get(planId);
   plans.delete(planId);
   if (!plan || plan.expires < Date.now()) throw new Error('This cleaning plan expired. Scan again.');
-  let freed = 0; const results = [];
+  let freed = 0, freedPartial = false; const results = [];
   for (const item of plan.items) {
     try {
       if (item.kind === 'path') {
@@ -187,37 +217,63 @@ async function executePlan(planId) {
         const r = await run('pkexec', ['apt-get', 'clean'], 120000);
         if (r.code !== 0) throw new Error('Administrator approval was cancelled or cleaning failed');
       } else throw new Error('Unknown item');
-      freed += item.bytes || 0;
+      /* Only removed paths have a known size. Journal vacuum keeps
+         7 days and apt clean may free less than the cache size, so
+         counting their full size as freed would overstate it. */
+      if (item.kind === 'path') freed += item.bytes || 0;
+      else freedPartial = true;
       results.push({ label: item.label, ok: true });
     } catch (e) { results.push({ label: item.label, ok: false, error: String(e.message || e) }); }
   }
-  return { freed, results };
+  return { freed, freedPartial, results };
   });
 }
 
 async function diskScan() {
-  let names = [];
+  let names = [], inputTruncated = false;
   try {
-    names = (await fsp.readdir(HOME, { withFileTypes: true }))
-      .filter(e => !e.isSymbolicLink()).map(e => path.join(HOME, e.name));
+    const entries = (await fsp.readdir(HOME, { withFileTypes: true }))
+      .filter(e => !e.isSymbolicLink());
+    inputTruncated = entries.length > 2000;
+    names = entries.slice(0, 2000).map(e => path.join(HOME, e.name));
   } catch {}
   const allFolders = core.sortBySizeDesc(await dirSizes(names));
   const folders = allFolders.slice(0, 30)
     .map(r => ({ ...r, label: path.basename(r.path) }));
-  let largest = [], largestTruncated = false;
+  let largest = [], largestTruncated = false, largestError = '';
   const bin = scannerPath();
-  if (bin) {
+  if (!bin) {
+    largestError = 'The Rust scanner is unavailable, so largest files cannot be listed. Folder sizes above use the Node fallback.';
+  } else {
     const r = await run(bin, ['largest', HOME, '25'], 120000);
-    if (r.code === 0) largest = r.out.trim().split('\n').filter(Boolean)
-      .map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
-    // Exactly 25 rows means the cap may be hiding more; say so.
-    largestTruncated = largest.length >= 25 || !!r.truncated;
+    if (r.code !== 0) {
+      largestError = 'The largest-file scan failed, so this list is unavailable rather than empty.';
+    } else {
+      const rows = r.out.trim().split('\n').filter(Boolean)
+        .map(l => { try { return JSON.parse(l); } catch { return null; } });
+      /* Validate scanner rows like dirSizes does: a corrupt row or a
+         path outside home must not be presented as a real file. */
+      const sane = rows.every(f => f && typeof f.path === 'string' &&
+        (f.path === HOME || f.path.startsWith(HOME + path.sep)) &&
+        Number.isFinite(f.bytes) && f.bytes >= 0);
+      if (!sane || r.truncated) {
+        largestError = 'The largest-file scan returned incomplete data, so this list is unavailable rather than partial.';
+      } else {
+        largest = rows.slice(0, 25)
+          .map(f => ({ path: f.path, bytes: f.bytes, truncated: !!f.truncated }))
+          .sort((a, b) => b.bytes - a.bytes);
+        // Exactly 25 rows means the cap may be hiding more; say so. The
+        // scanner also flags guard/unreadable truncation per row.
+        largestTruncated = largest.length >= 25 || largest.some(f => f.truncated);
+      }
+    }
   }
   return {
     folders, foldersTotal: allFolders.length, foldersLimit: 30,
-    foldersTruncated: allFolders.length > folders.length,
+    foldersTruncated: allFolders.length > folders.length || inputTruncated,
+    foldersInputTruncated: inputTruncated,
     sizesTruncated: allFolders.some(f => f.truncated),
-    largest, largestLimit: 25, largestTruncated,
+    largest, largestLimit: 25, largestTruncated, largestError,
     engine: bin ? 'Rust scanner' : 'Node fallback',
   };
 }
@@ -228,6 +284,8 @@ async function services(scope) {
     run('systemctl', [...base, 'list-units', '--type=service', '--all', '--no-legend', '--plain'], 15000),
     run('systemctl', [...base, 'list-unit-files', '--type=service', '--no-legend', '--plain'], 15000),
   ]);
+  if (units.code !== 0)
+    throw new Error('Service list is not available on this system (systemctl failed).');
   const states = core.parseUnitFiles(files.out);
   const rows = core.parseSystemctlUnits(units.out)
     .map(u => ({ ...u, enabled: states[u.unit] || 'unknown', scope }))
@@ -243,6 +301,18 @@ async function serviceAction(scope, unit, action) {
     ? await run('systemctl', args, 60000)
     : await run('pkexec', ['systemctl', ...args], 120000);
   if (r.code !== 0) throw new Error((r.err || '').trim().split('\n').slice(-2).join(' ') || 'Service action failed');
+  /* Read-back for enable/disable: systemctl exiting 0 is not proof the
+     unit file state actually changed (masked/static units). */
+  if (action === 'enable' || action === 'disable') {
+    const check = await run('systemctl',
+      [...(scope === 'user' ? ['--user'] : []), 'is-enabled', unit], 15000);
+    const state = check.out.trim().split('\n')[0] || '';
+    const okState = action === 'enable'
+      ? /^(enabled|enabled-runtime|static|indirect|generated|transient)$/.test(state)
+      : /^(disabled|masked|masked-runtime)$/.test(state);
+    if (!okState)
+      throw new Error(`Service ${action} could not be verified (state: ${state || 'unknown'}).`);
+  }
   return { ok: true };
   });
 }
@@ -261,18 +331,30 @@ async function startupList() {
       const text = await readText(path.join(dir, name));
       const entry = core.parseDesktopEntry(text);
       seen.set(name, {
-        file: name, scope, name: entry.Name || name.replace(/\.desktop$/, ''),
-        exec: entry.Exec || '', comment: entry.Comment || '',
+        file: name, scope,
+        name: String(entry.Name || name.replace(/\.desktop$/, '')).slice(0, 300),
+        exec: String(entry.Exec || '').slice(0, 1000),
+        comment: String(entry.Comment || '').slice(0, 500),
         enabled: core.desktopEnabled(entry),
       });
     }
   }
-  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const rows = [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+  /* Cap the IPC payload; truncation is reported, never silent. */
+  return { rows: rows.slice(0, 500), total: rows.length, limit: 500,
+    truncated: rows.length > 500 };
 }
 async function startupToggle(file, enabled) {
   return jobClaim.run('startup change', async () => {
   if (!/^[A-Za-z0-9._-]+\.desktop$/.test(file)) throw new Error('Invalid startup file');
   const userDir = path.join(HOME, '.config/autostart');
+  /* Check ancestors before mkdir: creating through a symlinked
+     ~/.config would already write outside home before the refusal. */
+  for (const ancestor of [path.join(HOME, '.config'), userDir]) {
+    const st = await fsp.lstat(ancestor).catch(() => null);
+    if (st && st.isSymbolicLink()) throw new Error('Refused symbolic link in autostart path');
+    if (st && !st.isDirectory()) throw new Error('Autostart path is not a folder');
+  }
   await fsp.mkdir(userDir, { recursive: true });
   // A symlinked autostart directory must not redirect the write elsewhere.
   const realHome = await fsp.realpath(HOME);
@@ -317,7 +399,7 @@ async function processes() {
       const startTicks = Number(statText.slice(statText.lastIndexOf(')') + 2).trim().split(/\s+/)[19]) || 0;
       const ageSec = Math.max(1, uptime - startTicks / ticks);
       rows.push({
-        pid, name, uid, state: stat.state,
+        pid, name, uid, state: stat.state, startTicks,
         cpuPercent: Math.round(1000 * (stat.cpuTicks / ticks) / ageSec) / 10,
         rss: stat.rssPages * pageSize,
         command: (() => { const c = cmdline.replace(/\0/g, ' ').trim();
@@ -339,12 +421,13 @@ async function packages() {
     run('snap', ['list'], 30000),
     run('flatpak', ['list', '--app'], 30000),
   ]);
-  const upgradableAll = upgradable.code === 0
+  const upgradableKnown = upgradable.code === 0;
+  const upgradableAll = upgradableKnown
     ? upgradable.out.split('\n').filter(l => l.includes('/')).map(l => l.split('/')[0]) : [];
   return {
     deb: dpkg.code === 0 ? dpkg.out.trim().split('\n').filter(Boolean).length : null,
     upgradable: upgradableAll.slice(0, 100),
-    upgradableTotal: upgradableAll.length, upgradableLimit: 100,
+    upgradableTotal: upgradableKnown ? upgradableAll.length : null, upgradableLimit: 100,
     upgradableTruncated: upgradableAll.length > 100 || !!upgradable.truncated,
     snap: snap.code === 0 ? Math.max(0, snap.out.trim().split('\n').filter(Boolean).length - 1) : null,
     flatpak: flatpak.code === 0 ? flatpak.out.trim().split('\n').filter(Boolean).length : null,
@@ -352,8 +435,14 @@ async function packages() {
 }
 
 function guard(event) {
+  /* Only this window's main frame on the bundled index page may call
+     IPC: any other file:// sender (subframe, second window, navigated
+     page) is refused, not merely any local file. */
   const frame = event.senderFrame;
-  if (!frame || !String(frame.url || '').startsWith('file://')) throw new Error('Blocked sender');
+  const indexUrl = require('url').pathToFileURL(path.join(__dirname, 'index.html')).href;
+  if (!win || event.sender !== win.webContents || !frame ||
+      frame !== win.webContents.mainFrame || frame.url !== indexUrl)
+    throw new Error('Blocked sender');
 }
 function handle(channel, fn) {
   ipcMain.handle(channel, async (event, payload) => { guard(event); return fn(payload || {}); });
@@ -362,30 +451,64 @@ handle('sf:snapshot', () => snapshot());
 handle('sf:cleaner-scan', () => cleanerScan());
 handle('sf:cleaner-plan', ({ items }) => {
   if (!Array.isArray(items) || !items.length || items.length > 500) throw new Error('Select at least one item');
-  const clean = items.map(i => ({
-    kind: String(i.kind), label: String(i.label).slice(0, 200),
-    path: i.path ? String(i.path) : undefined, bytes: Number(i.bytes) || 0,
-  }));
+  const seen = new Set();
+  const clean = [];
+  for (const i of items) {
+    if (!i || typeof i !== 'object') throw new Error('Invalid item');
+    const bytes = Number(i.bytes);
+    if (i.path != null && String(i.path).length > 4096) throw new Error('Invalid item');
+    const item = {
+      kind: String(i.kind), label: String(i.label == null ? '' : i.label).slice(0, 200),
+      path: i.path ? String(i.path) : undefined,
+      /* Renderer-supplied size is display accounting only: clamp it to a
+         finite, non-negative range so "freed" can never be Infinity,
+         negative, or absurd. */
+      bytes: Number.isFinite(bytes) ? Math.min(Math.max(0, bytes), 16 * 1024 ** 4) : 0,
+    };
+    /* Dedupe: the same path/journal/apt item twice would run twice
+       (two administrator prompts for apt) and double-count freed bytes. */
+    const key = `${item.kind}\0${item.path || ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push(item);
+  }
+  if (!clean.length) throw new Error('Select at least one item');
   for (const i of clean) {
     if (i.kind === 'path' && !core.isSafeCleanTarget(HOME, i.path)) throw new Error('Blocked unsafe path');
     if (!['path', 'journal', 'apt'].includes(i.kind)) throw new Error('Invalid item');
   }
+  if (core.hasOverlappingPaths(clean.filter(i => i.kind === 'path').map(i => i.path)))
+    throw new Error('Selected items overlap. Select only the containing folder.');
   return { planId: makePlan(clean), bytes: clean.reduce((a, i) => a + i.bytes, 0), count: clean.length };
 });
-handle('sf:cleaner-execute', ({ planId }) => executePlan(String(planId)));
+handle('sf:cleaner-execute', ({ planId }) => {
+  const id = String(planId);
+  if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('This cleaning plan expired. Scan again.');
+  return executePlan(id);
+});
 handle('sf:disk-scan', () => diskScan());
 handle('sf:services', ({ scope }) => services(scope === 'user' ? 'user' : 'system'));
 handle('sf:service-action', ({ scope, unit, action }) =>
   serviceAction(scope === 'user' ? 'user' : 'system', String(unit), String(action)));
 handle('sf:startup', () => startupList());
-handle('sf:startup-toggle', ({ file, enabled }) => startupToggle(String(file), !!enabled));
+handle('sf:startup-toggle', ({ file, enabled }) => {
+  const name = String(file);
+  if (name.length > 255) throw new Error('Invalid startup file');
+  return startupToggle(name, !!enabled);
+});
 handle('sf:processes', () => processes());
-handle('sf:process-kill', ({ pid }) => jobClaim.run('ending a process', async () => {
+handle('sf:process-kill', ({ pid, startTicks }) => jobClaim.run('ending a process', async () => {
   pid = Number(pid);
   if (!core.validatePid(pid, process.pid)) throw new Error('Invalid process');
   const status = await readText(`/proc/${pid}/status`);
   const uid = Number((status.match(/^Uid:\s*(\d+)/m) || [])[1]);
   if (uid !== process.getuid()) throw new Error('Only your own processes can be ended here');
+  /* PID-reuse guard: the process the user confirmed (pid + start time)
+     must still be the process at that pid, or nothing is signalled. */
+  const statText = await readText(`/proc/${pid}/stat`);
+  const nowTicks = Number(statText.slice(statText.lastIndexOf(')') + 2).trim().split(/\s+/)[19]);
+  if (!Number.isFinite(Number(startTicks)) || Number(startTicks) <= 0 || nowTicks !== Number(startTicks))
+    throw new Error('That process changed since the list was read. Refresh and try again.');
   process.kill(pid, 'SIGTERM');
   return { ok: true };
 }));
@@ -400,13 +523,20 @@ handle('sf:logs', async () => {
   };
 });
 handle('sf:packages', () => packages());
-handle('sf:open-home', async () => { await shell.openPath(HOME); return { ok: true }; });
+handle('sf:open-home', async () => {
+  /* shell.openPath resolves with an error string on failure; ignoring it
+     reported success when no folder opened. */
+  const err = await shell.openPath(HOME);
+  if (err) throw new Error(err);
+  return { ok: true };
+});
 
 /* Back law (2026-12-17): closing the window asks Stay / Exit first,
    with stronger wording while work is running; a confirmed exit runs
    cleanup and waits for it, leaving no zombie processes. */
 const backLaw = installBackLaw({
   app, dialog, ipcMain, appName: 'SystemForge',
+  guardSender: guard,
   runningDetail: 'A cleaner, service, or scan operation is still running.',
   getRunning: () => jobClaim.busy || children.size > 0,
   cleanup: async () => {
@@ -414,6 +544,23 @@ const backLaw = installBackLaw({
         await killChildrenAndWait(children);
   },
 });
+/* Screenshot writes are atomic and validated: an empty/failed capture
+   must never truncate the existing docs screenshot to zero bytes
+   (the 2026-12-16 zero-byte docs/screenshot.png failure). */
+async function writeScreenshot(windowRef, name) {
+  try {
+    const png = (await windowRef.webContents.capturePage()).toPNG();
+    const isPng = png.length > 1000 &&
+      png[0] === 0x89 && png[1] === 0x50 && png[2] === 0x4e && png[3] === 0x47;
+    if (!isPng) return false;
+    const dir = app.isPackaged ? os.tmpdir() : path.join(__dirname, 'docs');
+    const target = path.join(dir, name);
+    const tmp = `${target}.tmp-${process.pid}`;
+    await fsp.writeFile(tmp, png);
+    await fsp.rename(tmp, target);
+    return true;
+  } catch { return false; }
+}
 function createWindow() {
   win = new BrowserWindow({
     width: 1180, height: 780, minWidth: 860, minHeight: 560,
@@ -426,6 +573,12 @@ function createWindow() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
+  win.webContents.on('will-redirect', e => e.preventDefault());
+  win.webContents.on('will-attach-webview', e => e.preventDefault());
+  /* The renderer needs no device/notification permissions; deny by default
+     instead of inheriting Electron's permissive session defaults. */
+  win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  win.webContents.session.setPermissionCheckHandler(() => false);
   backLaw.guard(win);
   win.loadFile(path.join(__dirname, 'index.html'));
   if (process.argv.includes('--smoke')) {
@@ -442,8 +595,7 @@ function createWindow() {
       try {
         await waitFor(`document.querySelector('#healthScore')`);
         await sleep(900);
-        const shot = await win.webContents.capturePage();
-        await fsp.writeFile(path.join(app.isPackaged ? os.tmpdir() : path.join(__dirname, 'docs'), 'screenshot.png'), shot.toPNG()).catch(() => {});
+        await writeScreenshot(win, 'screenshot.png');
         const probe = await js(
           `({title:document.title, health:document.querySelector('#healthScore')?.textContent,
             overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth,
@@ -498,8 +650,7 @@ function createWindow() {
           results.finalHealth = await waitFor(`document.querySelector('#healthScore')`, 30000);
           results.overflow = await js(
             `document.documentElement.scrollWidth>document.documentElement.clientWidth`);
-          const shot2 = await win.webContents.capturePage();
-          await fsp.writeFile(path.join(app.isPackaged ? os.tmpdir() : path.join(__dirname, 'docs'), 'screenshot-simulate.png'), shot2.toPNG()).catch(() => {});
+          await writeScreenshot(win, 'screenshot-simulate.png');
           console.log('SIMULATE ' + JSON.stringify(results));
         }
       } catch (e) { console.error('SMOKE-FAIL ' + e.message); }

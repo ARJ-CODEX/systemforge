@@ -67,7 +67,7 @@ test('path guard: prefix-sibling and root targets are refused', () => {
 
 test('timer: auto-refresh surfaces errors, is cleared on view change, no unref anywhere', () => {
   const app = read('app.js');
-  assert.match(app, /const load = async \(\) => \{ try \{ const data = await api\.processes\(\);[^}]*render\(\); \} catch \(e\) \{ toast\(e\.message\); \} \}/,
+  assert.match(app, /const data = await api\.processes\(\);[\s\S]*?render\(\);[\s\S]*?catch \(e\) \{ if \(current === 'processes'\) toast\(e\.message\); \}/,
     'refresh failure is shown, not a silent no-op');
   assert.match(app, /clearInterval\(refreshTimer\); refreshTimer = null;/,
     'leaving the view stops the refresh timer');

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+
+- Deep hardening: process-group cleanup so helper grandchildren cannot hang
+  or outlive the app, strict CSP meter rendering, cleaner realpath/symlink
+  rechecks with verified deletion, corrupt-input parser guards, modal and
+  stale-view guards, and overflow checks at multiple sizes and font scales.
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
 ## 1.0.1
 
 - Back law: closing the SystemForge window now asks Stay / Exit first, with

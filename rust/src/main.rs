@@ -1,8 +1,12 @@
 // SystemForge disk scanner by A.R.J.
 // Modes:
-//   sizes <path>...        -> one JSON object per path: {"path":...,"bytes":N,"files":N}
-//   largest <path> <count> -> JSON lines for the largest regular files
-// Symlinks are never followed. Unreadable entries are skipped, never fatal.
+//   sizes <path>...        -> one JSON object per path:
+//                             {"path":...,"bytes":N,"files":N,"truncated":bool}
+//   largest <path> <count> -> JSON lines for the largest regular files,
+//                             each with the same "truncated" flag
+// Symlinks are never followed, including a symlinked root. Unreadable
+// entries are skipped, never fatal, and set "truncated" so a partial
+// measurement is never presented as exact.
 use std::collections::BinaryHeap;
 use std::cmp::Reverse;
 use std::fs;
@@ -25,26 +29,45 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-fn scan(root: &Path, largest: Option<usize>) -> (u64, u64, Vec<(u64, PathBuf)>) {
+fn scan(root: &Path, largest: Option<usize>) -> (u64, u64, Vec<(u64, PathBuf)>, bool) {
+    // A symlinked root is never followed: read_dir would otherwise walk
+    // the link target and report (or later help delete) outside data.
+    if root.is_symlink() { return (0, 0, Vec::new(), false); }
+    if let Ok(meta) = fs::symlink_metadata(root) {
+        if meta.is_file() {
+            let len = meta.len();
+            let top = if largest.map(|n| n > 0).unwrap_or(false) {
+                vec![(len, root.to_path_buf())]
+            } else { Vec::new() };
+            return (len, 1, top, false);
+        }
+    }
     let mut bytes: u64 = 0;
     let mut files: u64 = 0;
     let mut heap: BinaryHeap<Reverse<(u64, PathBuf)>> = BinaryHeap::new();
     let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
     let mut guard: u64 = 0;
+    let mut truncated = false;
     while let Some(dir) = stack.pop() {
         guard += 1;
-        if guard > 4_000_000 { break; }
-        let entries = match fs::read_dir(&dir) { Ok(e) => e, Err(_) => continue };
-        for entry in entries.flatten() {
-            let ft = match entry.file_type() { Ok(f) => f, Err(_) => continue };
+        if guard > 4_000_000 { truncated = true; break; }
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound { truncated = true; }
+                continue;
+            }
+        };
+        for entry in entries {
+            let entry = match entry { Ok(e) => e, Err(_) => { truncated = true; continue; } };
+            let ft = match entry.file_type() { Ok(f) => f, Err(_) => { truncated = true; continue; } };
             if ft.is_symlink() { continue; }
             if ft.is_dir() {
-                // Stay on the same filesystem view of home: skip pseudo mounts by name.
-                let name = entry.file_name();
-                if name == "proc" || name == "sys" || name == "dev" { continue; }
+                // No name-based skipping: a user folder literally named
+                // proc/sys/dev under home is real data and must be counted.
                 stack.push(entry.path());
             } else if ft.is_file() {
-                if let Ok(meta) = entry.metadata() {
+                match entry.metadata() { Ok(meta) => {
                     let len = meta.len();
                     bytes = bytes.saturating_add(len);
                     files += 1;
@@ -60,39 +83,41 @@ fn scan(root: &Path, largest: Option<usize>) -> (u64, u64, Vec<(u64, PathBuf)>) 
                             }
                         }
                     }
-                }
+                } Err(_) => { truncated = true; } }
             }
         }
     }
     let mut top: Vec<(u64, PathBuf)> = heap.into_iter().map(|Reverse(v)| v).collect();
     top.sort_by(|a, b| b.0.cmp(&a.0));
-    (bytes, files, top)
+    (bytes, files, top, truncated)
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    // args_os, not args: std::env::args panics on a non-UTF-8 path
+    // (a home folder with legacy-encoding bytes), killing the scan.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if args.len() < 3 {
         eprintln!("usage: systemforge-scan sizes <path>... | largest <path> <count>");
         return ExitCode::from(2);
     }
-    match args[1].as_str() {
-        "sizes" => {
+    match args[1].to_str() {
+        Some("sizes") => {
             for p in &args[2..] {
                 let path = Path::new(p);
-                let (bytes, files, _) = if path.is_file() && !path.is_symlink() {
-                    (fs::metadata(path).map(|m| m.len()).unwrap_or(0), 1, Vec::new())
-                } else { scan(path, None) };
-                println!("{{\"path\":\"{}\",\"bytes\":{},\"files\":{}}}",
-                    json_escape(p), bytes, files);
+                let (bytes, files, _, truncated) = scan(path, None);
+                println!("{{\"path\":\"{}\",\"bytes\":{},\"files\":{},\"truncated\":{}}}",
+                    json_escape(&p.to_string_lossy()), bytes, files, truncated);
             }
             ExitCode::SUCCESS
         }
-        "largest" => {
-            let count: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(25).min(200);
-            let (_, _, top) = scan(Path::new(&args[2]), Some(count));
+        Some("largest") => {
+            let count: usize = args.get(3)
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse().ok()).unwrap_or(25).min(200);
+            let (_, _, top, truncated) = scan(Path::new(&args[2]), Some(count));
             for (bytes, path) in top {
-                println!("{{\"path\":\"{}\",\"bytes\":{}}}",
-                    json_escape(&path.to_string_lossy()), bytes);
+                println!("{{\"path\":\"{}\",\"bytes\":{},\"truncated\":{}}}",
+                    json_escape(&path.to_string_lossy()), bytes, truncated);
             }
             ExitCode::SUCCESS
         }
@@ -114,10 +139,37 @@ mod tests {
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("a.bin"), vec![0u8; 100]).unwrap();
         fs::write(dir.join("sub/b.bin"), vec![0u8; 300]).unwrap();
-        let (bytes, files, top) = scan(&dir, Some(1));
+        let (bytes, files, top, truncated) = scan(&dir, Some(1));
+        assert!(!truncated);
         assert_eq!(bytes, 400);
         assert_eq!(files, 2);
         assert_eq!(top[0].0, 300);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn counts_folders_named_like_pseudo_mounts() {
+        let dir = std::env::temp_dir().join(format!("sf-scan-proc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for name in ["proc", "sys", "dev"] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+            fs::write(dir.join(name).join("a.bin"), vec![0u8; 10]).unwrap();
+        }
+        let (bytes, files, _, truncated) = scan(&dir, None);
+        assert_eq!((bytes, files, truncated), (30, 3, false));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_root_is_never_followed() {
+        let dir = std::env::temp_dir().join(format!("sf-scan-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("real")).unwrap();
+        fs::write(dir.join("real/a.bin"), vec![0u8; 50]).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        let (bytes, files, top, _) = scan(&dir.join("link"), Some(5));
+        assert_eq!((bytes, files, top.len()), (0, 0, 0));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -82,7 +82,11 @@ async function killChildrenAndWait(children, { termMs = 1500, killMs = 700 } = {
   const list = [...children].filter(c => c && !c.__backLawExited);
   if (!list.length) { children.clear(); return; }
   const exited = list.map(c => new Promise(resolve => {
-    if (c.exitCode != null) return resolve();
+    /* exitCode stays null for a signal-killed child; signalCode is the
+       proof it already exited and its 'exit' event will never re-fire. */
+    if (c.exitCode != null || c.signalCode != null) {
+      c.__backLawExited = true; return resolve();
+    }
     const done = () => { c.__backLawExited = true; resolve(); };
     c.once('exit', done);
     c.once('close', done);
@@ -93,7 +97,8 @@ async function killChildrenAndWait(children, { termMs = 1500, killMs = 700 } = {
     Promise.all(exited),
     new Promise(r => setTimeout(r, termMs)),
   ]);
-  const survivors = list.filter(c => !c.__backLawExited && c.exitCode == null);
+  const survivors = list.filter(c =>
+    !c.__backLawExited && c.exitCode == null && c.signalCode == null);
   // SIGKILL every tree, not only survivors: an exited child's escaped
   // grandchild may have ignored the SIGTERM round.
   for (const c of list) killChildTree(c, 'SIGKILL');
@@ -106,12 +111,15 @@ async function killChildrenAndWait(children, { termMs = 1500, killMs = 700 } = {
   children.clear();
 }
 
-function installBackLaw({ app, dialog, ipcMain, appName, getRunning, runningDetail, cleanup }) {
+function installBackLaw({ app, dialog, ipcMain, appName, getRunning, runningDetail, cleanup, guardSender }) {
   let rendererState = { dirty: false, running: false, detail: '' };
   let confirmed = false;
   let asking = false;
   if (ipcMain && typeof ipcMain.handle === 'function') {
-    ipcMain.handle('back-law:state', (_event, state) => {
+    ipcMain.handle('back-law:state', (event, state) => {
+      /* Same sender guard as every other IPC channel when provided:
+         exit state must not be spoofable by another frame/window. */
+      if (typeof guardSender === 'function') guardSender(event);
       rendererState = {
         dirty: !!(state && state.dirty),
         running: !!(state && state.running),

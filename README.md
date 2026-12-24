@@ -7,6 +7,8 @@ management, process view, journal warnings, and package state.
 
 Official GitHub: https://github.com/ARJ-CODEX
 
+![SystemForge overview](docs/screenshot.png)
+
 ## Highlights
 
 - **Overview** — health score, processor, memory, storage, battery,
@@ -14,8 +16,9 @@ Official GitHub: https://github.com/ARJ-CODEX
 - **Cleaner** — scan first, review the exact list, then confirm. Only
   allowlisted user cache, thumbnail, and trash paths can be removed;
   symbolic links are refused; cleaning plans expire after five minutes.
-- **Disk** — home folders and largest files, measured by the Rust scanner
-  with an automatic Node fallback. Read-only.
+- **Disk** — home folders and largest files, measured by the Rust scanner;
+  folder sizes fall back to Node if the scanner is unavailable, and the
+  largest-file list says so instead of showing an empty list. Read-only.
 - **Services** — system and user services, failed first; every change asks
   for confirmation and system changes use the administrator prompt.
 - **Startup** — login applications; toggling writes a user override and never
@@ -52,7 +55,7 @@ A verified bug reporter may opt in to be credited by chosen display name and
 GitHub profile as a development contributor. A.R.J remains the owner. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
-## Version 1.0.1 — closing and unsaved changes
+## Version 1.0.2 — hardening and reliability
 
 Closing the SystemForge window always asks **Stay** or **Exit** first, so the
 app never closes by accident from its main screen. The question is
@@ -63,7 +66,7 @@ After you confirm Exit, SystemForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download SystemForge 1.0.1 (AppImage or .deb, Linux x86_64, unsigned) from
+Download SystemForge 1.0.2 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/systemforge/releases — verify your download
 against the published `SHA256SUMS` before installing.

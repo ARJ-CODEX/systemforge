@@ -12,7 +12,7 @@ contextBridge.exposeInMainWorld('systemForge', {
   startup: () => ipcRenderer.invoke('sf:startup'),
   startupToggle: (file, enabled) => ipcRenderer.invoke('sf:startup-toggle', { file, enabled }),
   processes: () => ipcRenderer.invoke('sf:processes'),
-  processKill: pid => ipcRenderer.invoke('sf:process-kill', { pid }),
+  processKill: (pid, startTicks) => ipcRenderer.invoke('sf:process-kill', { pid, startTicks }),
   logs: () => ipcRenderer.invoke('sf:logs'),
   packages: () => ipcRenderer.invoke('sf:packages'),
   openHome: () => ipcRenderer.invoke('sf:open-home'),

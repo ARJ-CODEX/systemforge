@@ -36,7 +36,7 @@ contextBridge.exposeInMainWorld('systemForge', {
   cleanerExecute: async () => ({ freed: 123456789, results: [] }),
   diskScan: async () => ({
     engine: 'rust-' + LONG, foldersTotal: 3, foldersLimit: 30, foldersTruncated: false,
-    sizesTruncated: false, largestLimit: 25, largestTruncated: false,
+    sizesTruncated: false, largestLimit: 25, largestTruncated: false, largestError: '',
     folders: [
       { label: LONG, bytes: 987654321098 },
       { label: 'Documents', bytes: 12345678901 },
@@ -54,15 +54,15 @@ contextBridge.exposeInMainWorld('systemForge', {
       sub: 'running', enabled: 'disabled' },
   ] }),
   serviceAction: async () => ({}),
-  startup: async () => [
+  startup: async () => ({ total: 2, limit: 500, truncated: false, rows: [
     { name: LONG, exec: PATH + ' --flag=' + LONG, scope: 'user-' + LONG,
       enabled: true, file: PATH + '.desktop' },
     { name: 'Mock App', exec: '/usr/bin/mock --minimized', scope: 'system',
       enabled: false, file: '/etc/xdg/autostart/mock.desktop' },
-  ],
+  ] }),
   startupToggle: async () => ({}),
   processes: async () => ({ truncated: false, total: 2, limit: 120, rows: [
-    { name: LONG, command: PATH + ' --option=' + LONG, pid: 4194303,
+    { name: LONG, command: PATH + ' --option=' + LONG, pid: 4194303, startTicks: 123456,
       cpuPercent: 1599.9, rss: 123456789012, mine: true },
     { name: HOSTILE, command: '/usr/bin/' + LONG, pid: 1234567,
       cpuPercent: 88.8, rss: 987654321, mine: false },

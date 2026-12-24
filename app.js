@@ -19,6 +19,7 @@ function fmtBytes(n) {
   return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
 }
 function fmtUptime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '—';
   const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
 }
@@ -88,16 +89,47 @@ function truncatedNotice(shown, total, limit, noun) {
     ? `<p class="muted-text">Showing ${shown} of ${total} ${noun} (list capped at ${limit}); refine the filter to see the rest.</p>`
     : '';
 }
+let modalOpen = false;
 function confirmModal(title, bodyHtml, confirmLabel, danger) {
+  /* A second confirm while one is open (double-click) must not overwrite
+     the first modal and leak its promise; refuse it as a cancel. */
+  if (modalOpen) return Promise.resolve(false);
+  modalOpen = true;
+  const previouslyFocused = document.activeElement;
   return new Promise(resolve => {
     const root = $('#modalRoot');
     root.innerHTML = `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <h2>${esc(title)}</h2><div>${bodyHtml}</div>
       <div class="actions"><button class="btn ghost" id="mCancel">Cancel</button>
       <button class="btn ${danger ? 'danger' : ''}" id="mOk">${esc(confirmLabel)}</button></div></div></div>`;
-    const done = v => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); resolve(v); };
-    const onKey = e => { if (e.key === 'Escape') done(false); };
+    const done = v => {
+      modalOpen = false;
+      root.innerHTML = '';
+      document.removeEventListener('keydown', onKey);
+      if (previouslyFocused && document.contains(previouslyFocused)) previouslyFocused.focus({ preventScroll: true });
+      resolve(v);
+    };
+    const onKey = e => {
+      if (e.key === 'Escape') { done(false); return; }
+      /* Focus trap: aria-modal is a lie if Tab can reach the buttons
+         behind the dialog and activate them while it is open. */
+      if (e.key === 'Tab') {
+        const focusables = [...root.querySelectorAll('button')].filter(b => !b.disabled);
+        if (!focusables.length) return;
+        const first = focusables[0], last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault(); last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault(); first.focus();
+        } else if (!root.contains(document.activeElement)) {
+          e.preventDefault(); first.focus();
+        }
+      }
+    };
     document.addEventListener('keydown', onKey);
+    root.querySelector('.modal-back').addEventListener('click', e => {
+      if (e.target.classList.contains('modal-back')) done(false);
+    });
     $('#mCancel').onclick = () => done(false);
     $('#mOk').onclick = () => done(true);
     $('#mCancel').focus();
@@ -115,6 +147,7 @@ function show(view) {
   $('#viewSub').textContent = meta[2];
   buildNav();
   $('#drawer').classList.remove('open'); $('#scrim').hidden = true;
+  $('#menuBtn').setAttribute('aria-expanded', 'false');
   clearInterval(refreshTimer); refreshTimer = null;
   ({ overview: viewOverview, cleaner: viewCleaner, disk: viewDisk, services: viewServices,
      startup: viewStartup, processes: viewProcesses, logs: viewLogs, guide: viewGuide,
@@ -129,8 +162,9 @@ async function viewOverview() {
     const circumference = 2 * Math.PI * 72;
     const offset = circumference * (1 - s.health / 100);
     const meter = (label, pct, sub) => `<div class="card"><h3>${label}</h3>
-      <div class="big">${pct.toLocaleString('en-US')}%</div><div class="sub">${esc(sub)}</div>
-      <div class="meter"><i data-pct="${Math.min(100, pct)}"></i></div></div>`;
+      <div class="big">${pct == null ? '—' : pct.toLocaleString('en-US') + '%'}</div>
+      <div class="sub">${esc(pct == null ? 'Could not check' : sub)}</div>
+      <div class="meter"><i data-pct="${pct == null ? 0 : Math.min(100, pct)}"></i></div></div>`;
     $('#content').innerHTML = `
       <div class="card hero">
         <div class="ring"><svg width="168" height="168">
@@ -158,8 +192,8 @@ async function viewOverview() {
         ${meter('Processor', s.cpuPercent, `${s.cores} cores`)}
         ${meter('Memory', s.memPercent, `${fmtBytes(s.memUsed)} of ${fmtBytes(s.memTotal)}`)}
         ${meter('Root disk', s.diskPercent, 'Main filesystem')}
-        <div class="card"><h3>Failed services</h3><div class="big">${s.failedServices}</div>
-          <div class="sub">${s.failedServices ? 'Review them in Services' : 'All services healthy'}</div></div>
+        <div class="card"><h3>Failed services</h3><div class="big">${s.failedServices == null ? '—' : s.failedServices}</div>
+          <div class="sub">${s.failedServices == null ? 'Could not check services' : s.failedServices ? 'Review them in Services' : 'All services healthy'}</div></div>
         <div class="card"><h3>Swap</h3><div class="big">${s.swapTotal ? fmtBytes(s.swapUsed) : 'Off'}</div>
           <div class="sub">${s.swapTotal ? 'of ' + fmtBytes(s.swapTotal) : 'No swap configured'}</div></div>
         <div class="card"><h3>Signed in as</h3><div class="big big22">${esc(s.user)}</div>
@@ -171,15 +205,18 @@ async function viewOverview() {
           <span>${d.percent.toLocaleString('en-US')}% · ${fmtBytes(d.avail)} free</span></div>`).join('') || '<div class="empty">No filesystems reported.</div>'}
       </div>`;
     $('#goCleaner').onclick = () => show('cleaner');
-    $('#openHome').onclick = () => api.openHome();
-  } catch (e) { $('#content').innerHTML = `<div class="empty">Could not read system health.<br>${esc(e.message)}</div>`; }
+    $('#openHome').onclick = async () => { try { await api.openHome(); } catch (e) { toast(e.message); } };
+  } catch (e) { if (current === 'overview') $('#content').innerHTML = `<div class="empty">Could not read system health.<br>${esc(e.message)}</div>`; }
 }
 
 async function viewCleaner(rescan) {
+  /* A rescan finishing after the user left Cleaner must not paint its
+     loading spinner over the view they moved to. */
+  if (current !== 'cleaner') return;
   if (!cleanerData || rescan) {
     loading('Scanning caches, trash, journal, and package cache…');
     try { cleanerData = await api.cleanerScan(); }
-    catch (e) { $('#content').innerHTML = `<div class="empty">Scan failed.<br>${esc(e.message)}</div>`; return; }
+    catch (e) { if (current === 'cleaner') $('#content').innerHTML = `<div class="empty">Scan failed.<br>${esc(e.message)}</div>`; return; }
   }
   if (current !== 'cleaner') return;
   const total = cleanerData.reduce((a, c) => a + c.bytes, 0);
@@ -194,6 +231,7 @@ async function viewCleaner(rescan) {
     ${cleanerData.map((cat, ci) => `<div class="card cat">
       <div class="cat-head"><div><h3>${esc(cat.title)}</h3><p>${esc(cat.description)}</p></div>
       <span class="bytes">${fmtBytes(cat.bytes)}</span></div>
+      ${cat.truncated ? `<p class="muted-text">Showing the largest ${cat.items.length} of ${cat.totalItems} items (list capped at ${cat.itemLimit}); clean and rescan to see the next batch.</p>` : ''}
       ${cat.items.length ? cat.items.map((item, ii) => `<div class="item">
         <input type="checkbox" id="ci-${ci}-${ii}" data-cat="${ci}" data-item="${ii}">
         <label for="ci-${ci}-${ii}">${esc(item.label)}
@@ -223,11 +261,14 @@ async function viewCleaner(rescan) {
       const plan = await api.cleanerPlan(chosen);
       const result = await api.cleanerExecute(plan.planId);
       const failed = result.results.filter(r => !r.ok);
+      const freedNote = result.freedPartial
+        ? `Freed about ${fmtBytes(result.freed)} from selected files; journal/package cache was also cleaned.`
+        : `Freed about ${fmtBytes(result.freed)}.`;
       toast(failed.length
-        ? `Freed about ${fmtBytes(result.freed)}. ${failed.length} item(s) could not be cleaned.`
-        : `Done. Freed about ${fmtBytes(result.freed)}.`);
+        ? `${freedNote} ${failed.length} item(s) could not be cleaned.`
+        : `Done. ${freedNote}`);
       cleanerData = null;
-      viewCleaner(true);
+      if (current === 'cleaner') viewCleaner(true);
     } catch (e) { toast(e.message); }
   };
 }
@@ -249,20 +290,21 @@ async function viewDisk() {
       <div class="toolbar"><span class="muted-text">Measured with: ${esc(d.engine)}. Read-only view.</span>
       <span class="spacer"></span><button class="btn ghost" id="openHome2">Open home folder</button></div>
       <div class="card"><h3>Home folders</h3>
-      ${d.foldersTruncated ? `<p class="muted-text">Showing the ${d.folders.length} largest of ${d.foldersTotal} home entries (list capped at ${d.foldersLimit}).</p>` : ''}
+      ${d.foldersTruncated ? `<p class="muted-text">Showing the ${d.folders.length} largest of ${d.foldersTotal} home entries (list capped at ${d.foldersLimit})${d.foldersInputTruncated ? '; the home folder has more entries than were measured' : ''}.</p>` : ''}
       ${d.sizesTruncated ? '<p class="muted-text">Some folder sizes are lower bounds: a folder was too large to measure fully.</p>' : ''}
       ${d.folders.map(f => `<div class="bar-row"><span class="name">${esc(f.label)}</span>
         <span class="meter"><i data-pct="${Math.round(100 * f.bytes / max)}"></i></span>
         <span>${fmtBytes(f.bytes)}</span></div>`).join('') || '<div class="empty">No folders measured.</div>'}</div>
       <div class="card mt16"><h3>Largest files</h3>
       ${d.largestTruncated ? `<p class="muted-text">Showing the ${d.largestLimit} largest files; there may be more large files beyond this list.</p>` : ''}
-      ${d.largest.length ? `<table><thead><tr><th>File</th><th>Size</th></tr></thead><tbody>
+      ${d.largestError ? `<div class="empty">${esc(d.largestError)}</div>` : d.largest.length ? `<table><thead><tr><th>File</th><th>Size</th></tr></thead><tbody>
         ${d.largest.map(f => `<tr><td class="mono">${esc(f.path)}</td><td>${fmtBytes(f.bytes)}</td></tr>`).join('')}
         </tbody></table>` : '<div class="empty">No large files found.</div>'}</div>`;
-    $('#openHome2').onclick = () => api.openHome();
-  } catch (e) { $('#content').innerHTML = `<div class="empty">Disk scan failed.<br>${esc(e.message)}</div>`; }
+    $('#openHome2').onclick = async () => { try { await api.openHome(); } catch (e) { toast(e.message); } };
+  } catch (e) { if (current === 'disk') $('#content').innerHTML = `<div class="empty">Disk scan failed.<br>${esc(e.message)}</div>`; }
 }
 
+viewServices.generation = 0;
 async function viewServices() {
   $('#content').innerHTML = `
     <div class="toolbar">
@@ -274,16 +316,22 @@ async function viewServices() {
       <label><input type="checkbox" id="failedOnly"> Failed only</label>
     </div><div id="svcBody"><div class="loading"><div class="spinner"></div><span>Loading services…</span></div></div>`;
   $('#scopeSel').onchange = e => { serviceScope = e.target.value; viewServices(); };
+  /* Capture scope + generation: a slow load for the old scope/view must
+     never render (or act) after the user switched scope or view. */
+  const scope = serviceScope;
+  const generation = ++viewServices.generation;
+  const stale = () => generation !== viewServices.generation || current !== 'services';
   let rows = [], svcTruncated = false;
-  try { const data = await api.services(serviceScope); rows = data.rows || []; svcTruncated = !!data.truncated; }
-  catch (e) { $('#svcBody').innerHTML = `<div class="empty">Could not list services.<br>${esc(e.message)}</div>`; return; }
+  try { const data = await api.services(scope); if (stale()) return; rows = data.rows || []; svcTruncated = !!data.truncated; }
+  catch (e) { if (!stale() && $('#svcBody')) $('#svcBody').innerHTML = `<div class="empty">Could not list services.<br>${esc(e.message)}</div>`; return; }
   const render = () => {
+    if (stale() || !$('#svcSearch')) return;
     const q = ($('#svcSearch').value || '').toLowerCase();
     const failedOnly = $('#failedOnly').checked;
     const filtered = rows.filter(r => (!failedOnly || r.active === 'failed') &&
       (!q || r.unit.toLowerCase().includes(q) || r.description.toLowerCase().includes(q)));
     const shown = filtered.slice(0, 250);
-    const signature = JSON.stringify([serviceScope, q, failedOnly, shown, filtered.length, svcTruncated]);
+    const signature = JSON.stringify([scope, q, failedOnly, shown, filtered.length, svcTruncated]);
     renderTableGuarded('services', $('#svcBody'), signature, () =>
       (svcTruncated ? '<p class="muted-text">The service list output was truncated by a size cap; some services may be missing.</p>' : '') +
       truncatedNotice(shown.length, filtered.length, 250, 'matching services') +
@@ -299,11 +347,12 @@ async function viewServices() {
       </tbody></table></div>` : '<div class="empty">No services match.</div>'),
     () => document.querySelectorAll('[data-unit]').forEach(b => b.onclick = async () => {
       const ok = await confirmModal(`${b.dataset.action} service?`,
-        `<p><span class="mono">${esc(b.dataset.unit)}</span> (${serviceScope}) will be ${esc(b.dataset.action)}ed` +
-        `${serviceScope === 'system' ? ' after administrator approval' : ''}.</p>`,
+        `<p><span class="mono">${esc(b.dataset.unit)}</span> (${scope}) will be ${esc(b.dataset.action)}ed` +
+        `${scope === 'system' ? ' after administrator approval' : ''}.</p>`,
         'Confirm', b.dataset.action === 'stop' || b.dataset.action === 'disable');
       if (!ok) return;
-      try { await api.serviceAction(serviceScope, b.dataset.unit, b.dataset.action); toast('Service updated.'); viewServices(); }
+      try { await api.serviceAction(scope, b.dataset.unit, b.dataset.action); toast('Service updated.');
+        if (current === 'services') viewServices(); }
       catch (e) { toast(e.message); }
     }));
   };
@@ -315,11 +364,14 @@ async function viewServices() {
 async function viewStartup() {
   loading('Reading login applications…');
   try {
-    const rows = await api.startup();
+    const data = await api.startup();
     if (current !== 'startup') return;
+    const rows = Array.isArray(data) ? data : (data.rows || []);
+    const startupTruncated = !Array.isArray(data) && !!data.truncated;
     $('#content').innerHTML = `
       <div class="toolbar"><span class="muted-text">Toggling writes a user override; system entries stay untouched.</span>
       <span class="spacer"></span><input type="search" id="startSearch" placeholder="Filter…" aria-label="Filter startup apps"></div>
+      ${startupTruncated ? `<p class="muted-text">Showing ${rows.length} of ${data.total} startup applications (list capped at ${data.limit}).</p>` : ''}
       <div id="startBody"></div>`;
     const render = () => {
       const q = ($('#startSearch').value || '').toLowerCase();
@@ -338,13 +390,14 @@ async function viewStartup() {
         const ok = await confirmModal(enable ? 'Enable at login?' : 'Disable at login?',
           `<p><span class="mono">${esc(b.dataset.file)}</span> will ${enable ? 'start' : 'not start'} when you log in.</p>`, 'Confirm', false);
         if (!ok) return;
-        try { await api.startupToggle(b.dataset.file, enable); toast('Startup updated.'); viewStartup(); }
+        try { await api.startupToggle(b.dataset.file, enable); toast('Startup updated.');
+          if (current === 'startup') viewStartup(); }
         catch (e) { toast(e.message); }
       }));
     };
     $('#startSearch').oninput = render;
     render();
-  } catch (e) { $('#content').innerHTML = `<div class="empty">Could not read startup apps.<br>${esc(e.message)}</div>`; }
+  } catch (e) { if (current === 'startup') $('#content').innerHTML = `<div class="empty">Could not read startup apps.<br>${esc(e.message)}</div>`; }
 }
 
 async function viewProcesses() {
@@ -367,18 +420,32 @@ async function viewProcesses() {
       <thead><tr><th>Process</th><th>PID</th><th>CPU</th><th>Memory</th><th></th></tr></thead><tbody>
       ${shown.map(r => `<tr><td><strong>${esc(r.name)}</strong><br><span class="mono muted-text">${esc(r.command)}</span></td>
         <td>${r.pid}</td><td>${r.cpuPercent.toLocaleString('en-US')}%</td><td>${fmtBytes(r.rss)}</td>
-        <td>${r.mine ? `<button class="btn ghost small" data-kill="${r.pid}" data-name="${esc(r.name)}">End</button>` : '<span class="pill dim">system</span>'}</td></tr>`).join('')}
+        <td>${r.mine ? `<button class="btn ghost small" data-kill="${r.pid}" data-start="${r.startTicks}" data-name="${esc(r.name)}">End</button>` : '<span class="pill dim">system</span>'}</td></tr>`).join('')}
       </tbody></table></div>` : '<div class="empty">No processes match.</div>'),
     () => document.querySelectorAll('[data-kill]').forEach(b => b.onclick = async () => {
       const ok = await confirmModal('End process?',
         `<p><strong>${esc(b.dataset.name)}</strong> (PID ${esc(b.dataset.kill)}) will receive a termination signal. Unsaved work in it may be lost.</p>`,
         'End process', true);
       if (!ok) return;
-      try { await api.processKill(Number(b.dataset.kill)); toast('Termination signal sent.'); load(); }
+      try { await api.processKill(Number(b.dataset.kill), Number(b.dataset.start)); toast('Termination signal sent.'); load(); }
       catch (e) { toast(e.message); }
     }));
   };
-  const load = async () => { try { const data = await api.processes(); rows = data.rows || []; procTotal = data.total || rows.length; procTruncated = !!data.truncated; render(); } catch (e) { toast(e.message); } };
+  let loadGeneration = 0, loadInFlight = false;
+  const load = async () => {
+    /* Auto-refresh must not overlap itself: a slow older scan finishing
+       after a newer one would repaint stale rows (and stale PIDs). */
+    if (loadInFlight) return;
+    loadInFlight = true;
+    const generation = ++loadGeneration;
+    try {
+      const data = await api.processes();
+      if (generation !== loadGeneration || current !== 'processes') return;
+      rows = data.rows || []; procTotal = data.total || rows.length;
+      procTruncated = !!data.truncated; render();
+    } catch (e) { if (current === 'processes') toast(e.message); }
+    finally { loadInFlight = false; }
+  };
   $('#procSearch').oninput = render;
   $('#autoRefresh').onchange = e => {
     clearInterval(refreshTimer);
@@ -395,7 +462,7 @@ async function viewLogs() {
     $('#content').innerHTML = `
       <div class="grid">
         <div class="card"><h3>Installed packages</h3><div class="big">${pkgs.deb == null ? '—' : pkgs.deb.toLocaleString('en-US')}</div><div class="sub">Debian packages</div></div>
-        <div class="card"><h3>Upgrades available</h3><div class="big">${(pkgs.upgradableTotal != null ? pkgs.upgradableTotal : pkgs.upgradable.length).toLocaleString('en-US')}</div><div class="sub">From local package lists</div></div>
+        <div class="card"><h3>Upgrades available</h3><div class="big">${pkgs.upgradableTotal == null ? '—' : pkgs.upgradableTotal.toLocaleString('en-US')}</div><div class="sub">${pkgs.upgradableTotal == null ? 'Could not check package lists' : 'From local package lists'}</div></div>
         <div class="card"><h3>Snap / Flatpak</h3><div class="big">${pkgs.snap == null ? '—' : pkgs.snap} / ${pkgs.flatpak == null ? '—' : pkgs.flatpak}</div><div class="sub">Installed applications</div></div>
       </div>
       ${pkgs.upgradable.length ? `<div class="card mt16"><h3>Packages with upgrades</h3>
@@ -406,7 +473,7 @@ async function viewLogs() {
       ${logs.truncated ? `<p class="muted-text">Showing the most recent ${logs.limit} warnings; older warnings are not listed.</p>` : ''}
       ${logs.error ? `<div class="empty">${esc(logs.error)}</div>`
         : `<pre class="logs">${logs.lines.map(esc).join('\n') || 'No warnings recorded.'}</pre>`}</div>`;
-  } catch (e) { $('#content').innerHTML = `<div class="empty">Could not read logs.<br>${esc(e.message)}</div>`; }
+  } catch (e) { if (current === 'logs') $('#content').innerHTML = `<div class="empty">Could not read logs.<br>${esc(e.message)}</div>`; }
 }
 
 function viewGuide() {
@@ -427,15 +494,27 @@ function viewSupport() {
   $('#proBtn').onclick = () => toast('Pro is not active yet. The free version stays fully useful.');
 }
 
-$('#menuBtn').onclick = () => { $('#drawer').classList.add('open'); $('#scrim').hidden = false; };
-$('#scrim').onclick = () => { $('#drawer').classList.remove('open'); $('#scrim').hidden = true; };
+const setDrawer = open => {
+  $('#drawer').classList.toggle('open', open);
+  $('#scrim').hidden = !open;
+  $('#menuBtn').setAttribute('aria-expanded', String(open));
+};
+$('#menuBtn').onclick = () => setDrawer(!$('#drawer').classList.contains('open'));
+$('#scrim').onclick = () => setDrawer(false);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('#drawer').classList.contains('open') && !modalOpen)
+    setDrawer(false);
+});
 $('#refreshBtn').onclick = () => show(current);
 const motionBox = $('#reduceMotion');
-motionBox.checked = localStorage.getItem('systemforge.reduceMotion') === '1';
+/* Storage may be unavailable/full: a throw here must never blank the app. */
+const storageGet = key => { try { return localStorage.getItem(key); } catch { return null; } };
+const storageSet = (key, value) => { try { localStorage.setItem(key, value); } catch { /* preference simply will not persist */ } };
+motionBox.checked = storageGet('systemforge.reduceMotion') === '1';
 document.body.classList.toggle('reduced-motion', motionBox.checked);
 motionBox.onchange = () => {
   document.body.classList.toggle('reduced-motion', motionBox.checked);
-  localStorage.setItem('systemforge.reduceMotion', motionBox.checked ? '1' : '0');
+  storageSet('systemforge.reduceMotion', motionBox.checked ? '1' : '0');
 };
 window.addEventListener('beforeunload', () => clearInterval(refreshTimer));
 buildNav();
@@ -515,7 +594,17 @@ function backLawWatch(bridge, check) {
     } catch { /* a transient DOM state must never break the app */ }
   };
   tick();
-  setInterval(tick, 600);
+  const timer = setInterval(tick, 600);
+  window.addEventListener('beforeunload', () => clearInterval(timer), { once: true });
+  return timer;
 }
 
-backLawWatch(window.systemForge, () => ({}));
+/* A checked cleaner selection is unsaved work: closing must use the
+   stronger wording instead of silently discarding the selection. */
+backLawWatch(window.systemForge, () => {
+  const selected = document.querySelectorAll(
+    '#content input[type=checkbox][data-cat]:checked').length;
+  return selected
+    ? { dirty: true, detail: `${selected} cleaner item(s) are selected but not yet cleaned.` }
+    : {};
+});

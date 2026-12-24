@@ -8,7 +8,10 @@ function formatBytes(n) {
   while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
   return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
-function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+function clamp(v, lo, hi) {
+  if (Number.isNaN(v)) return lo;
+  return Math.min(hi, Math.max(lo, v));
+}
 function healthScore(s) {
   let score = 100;
   score -= clamp((s.cpuPercent || 0) - 70, 0, 30) * 0.5;
@@ -23,7 +26,10 @@ function parseMeminfo(text) {
   const m = {};
   for (const line of String(text).split('\n')) {
     const match = line.match(/^(\w+):\s+(\d+)\s*kB/);
-    if (match) m[match[1]] = Number(match[2]) * 1024;
+    if (match) {
+      const bytes = Number(match[2]) * 1024;
+      if (Number.isFinite(bytes)) m[match[1]] = bytes;
+    }
   }
   const total = m.MemTotal || 0;
   const available = m.MemAvailable != null ? m.MemAvailable : (m.MemFree || 0);
@@ -34,12 +40,14 @@ function parseCpuStat(text) {
   const line = String(text).split('\n').find(l => l.startsWith('cpu '));
   if (!line) return null;
   const v = line.trim().split(/\s+/).slice(1).map(Number);
+  if (!v.length || v.some(n => !Number.isFinite(n) || n < 0)) return null;
   const idle = (v[3] || 0) + (v[4] || 0);
   const total = v.reduce((a, b) => a + b, 0);
   return { idle, total };
 }
 function cpuPercent(a, b) {
-  if (!a || !b || b.total <= a.total) return 0;
+  if (!a || !b || ![a.idle, a.total, b.idle, b.total].every(Number.isFinite)) return 0;
+  if (b.total <= a.total) return 0;
   return clamp(100 * (1 - (b.idle - a.idle) / (b.total - a.total)), 0, 100);
 }
 function parseDf(text) {
@@ -49,10 +57,13 @@ function parseDf(text) {
     if (p.length < 6) continue;
     const mount = p.slice(5).join(' ');
     const total = Number(p[1]), used = Number(p[2]), avail = Number(p[3]);
-    if (!total || /^(tmpfs|devtmpfs|udev|overlay|shm)$/.test(p[0])) continue;
+    /* Corrupt df output must never yield negative sizes or a percent
+       outside 0-100 in the UI/health score. */
+    if (![total, used, avail].every(n => Number.isFinite(n) && n >= 0) || !total) continue;
+    if (/^(tmpfs|devtmpfs|udev|overlay|shm)$/.test(p[0])) continue;
     if (/^\/(snap|run|etc|usr|proc|sys|dev)\//.test(mount)) continue;
     rows.push({ filesystem: p[0], total, used, avail, mount,
-      percent: total ? Math.round(1000 * used / total) / 10 : 0 });
+      percent: clamp(Math.round(1000 * used / total) / 10, 0, 100) });
   }
   return rows.sort((a, b) => b.total - a.total);
 }
@@ -72,7 +83,9 @@ function parseUnitFiles(text) {
   }
   return map;
 }
-const UNIT_RE = /^[A-Za-z0-9:_.@-]+\.service$/;
+/* First character must be alphanumeric: a leading '-' unit would be parsed
+   by systemctl as an option, not a unit name (option injection). */
+const UNIT_RE = /^[A-Za-z0-9][A-Za-z0-9:_.@-]*\.service$/;
 function validateUnit(unit) { return typeof unit === 'string' && unit.length <= 200 && UNIT_RE.test(unit) && !unit.includes('..'); }
 function validatePid(pid, selfPid) {
   return Number.isInteger(pid) && pid > 1 && pid !== selfPid && pid < 4194304;
@@ -90,18 +103,36 @@ function parseDesktopEntry(text) {
   return entry;
 }
 function desktopEnabled(entry) {
-  return entry.Hidden !== 'true' && entry['X-GNOME-Autostart-enabled'] !== 'false';
+  const hidden = String((entry && entry.Hidden) || '').toLowerCase();
+  const gnome = String((entry && entry['X-GNOME-Autostart-enabled']) || '').toLowerCase();
+  return hidden !== 'true' && gnome !== 'false';
 }
+/* Rewrite only inside the [Desktop Entry] section. The previous regex
+   version silently did nothing on CRLF files or a missing section (then
+   read-back could report a false success), replaced a Hidden key in a
+   different section, and left duplicate keys behind so the parser (last
+   key wins) disagreed with the toggle. */
 function setDesktopEnabled(text, enabled) {
-  let out = String(text);
-  const set = (key, value) => {
-    const re = new RegExp(`^${key.replace(/[-]/g, '\\-')}=.*$`, 'm');
-    if (re.test(out)) out = out.replace(re, `${key}=${value}`);
-    else out = out.replace(/(\[Desktop Entry\]\n)/, `$1${key}=${value}\n`);
-  };
-  set('Hidden', enabled ? 'false' : 'true');
-  set('X-GNOME-Autostart-enabled', enabled ? 'true' : 'false');
-  return out;
+  const source = String(text);
+  const eol = source.includes('\r\n') ? '\r\n' : '\n';
+  const keys = [
+    `Hidden=${enabled ? 'false' : 'true'}`,
+    `X-GNOME-Autostart-enabled=${enabled ? 'true' : 'false'}`,
+  ];
+  const lines = source.split(/\r\n|\n/);
+  const start = lines.findIndex(l => l.trim() === '[Desktop Entry]');
+  if (start < 0) {
+    const rest = lines.filter((l, i) => l !== '' || i < lines.length - 1);
+    return ['[Desktop Entry]', ...keys, ...rest].join(eol) +
+      (source === '' || source.endsWith('\n') ? '' : eol);
+  }
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (lines[i].trim().startsWith('[')) { end = i; break; }
+  }
+  const kept = lines.slice(start + 1, end)
+    .filter(l => !/^\s*(Hidden|X-GNOME-Autostart-enabled)\s*=/.test(l));
+  return [...lines.slice(0, start + 1), ...keys, ...kept, ...lines.slice(end)].join(eol);
 }
 function cleanRoots(home) {
   return [
@@ -111,31 +142,66 @@ function cleanRoots(home) {
   ];
 }
 function isSafeCleanTarget(home, target) {
-  if (typeof home !== 'string' || typeof target !== 'string' || !path.isAbsolute(target)) return false;
+  if (typeof home !== 'string' || typeof target !== 'string' ||
+      !home || home.includes('\0') || target.includes('\0') ||
+      home.length > 4096 || target.length > 4096 ||
+      !path.isAbsolute(home) || !path.isAbsolute(target)) return false;
   const resolved = path.resolve(target);
   const homeResolved = path.resolve(home);
   if (resolved === homeResolved || resolved === '/' || resolved === path.join(homeResolved, '.cache')) return false;
+  /* Container directories themselves are never targets: deleting
+     Trash/files or Trash/info (instead of their children) breaks the
+     trash layout other apps rely on. */
+  const containers = [
+    path.join(homeResolved, '.local', 'share', 'Trash'),
+    path.join(homeResolved, '.local', 'share', 'Trash', 'files'),
+    path.join(homeResolved, '.local', 'share', 'Trash', 'info'),
+  ];
+  if (containers.includes(resolved)) return false;
   return cleanRoots(homeResolved).some(root => {
     const r = path.resolve(root);
     return resolved === r || resolved.startsWith(r + path.sep);
-  }) && resolved !== path.join(homeResolved, '.local', 'share', 'Trash');
+  });
 }
 function parseProcStat(text) {
   const close = String(text).lastIndexOf(')');
   if (close < 0) return null;
   const rest = String(text).slice(close + 2).trim().split(/\s+/);
   // rest[0]=state(field3); utime field14 -> rest[11], stime field15 -> rest[12], rss field24 -> rest[21]
-  return { state: rest[0], cpuTicks: Number(rest[11]) + Number(rest[12]), rssPages: Number(rest[21]) };
+  const cpuTicks = Number(rest[11]) + Number(rest[12]);
+  const rssPages = Number(rest[21]);
+  return {
+    state: rest[0] || '?',
+    cpuTicks: Number.isFinite(cpuTicks) && cpuTicks >= 0 ? cpuTicks : 0,
+    rssPages: Number.isFinite(rssPages) && rssPages >= 0 ? rssPages : 0,
+  };
 }
 function parseJournalUsage(text) {
   const m = String(text).match(/take up\s+([\d.]+)\s*([KMGT]?B?)/i) || String(text).match(/([\d.]+)\s*([KMGT])B?/);
   if (!m) return 0;
   const mult = { '': 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4 };
-  return Math.round(Number(m[1]) * (mult[m[2].replace('B', '')] || 1));
+  const bytes = Number(m[1]) * (mult[m[2].replace('B', '')] || 1);
+  /* A corrupt/absurd journal size must not become an exabyte "freed"
+     claim; cap at a generous 16 TiB like renderer-supplied plan bytes. */
+  return Number.isFinite(bytes) ? Math.min(Math.max(0, Math.round(bytes)), 16 * 1024 ** 4) : 0;
+}
+/* True when two plan paths overlap (same, ancestor, or descendant):
+   deleting the ancestor first makes the descendant fail and its bytes
+   would be double-counted. */
+function hasOverlappingPaths(paths) {
+  const resolved = paths.map(p => path.resolve(p));
+  for (let i = 0; i < resolved.length; i++) {
+    for (let j = i + 1; j < resolved.length; j++) {
+      if (resolved[i] === resolved[j] ||
+          resolved[i].startsWith(resolved[j] + path.sep) ||
+          resolved[j].startsWith(resolved[i] + path.sep)) return true;
+    }
+  }
+  return false;
 }
 function sortBySizeDesc(rows) { return [...rows].sort((a, b) => (b.bytes || 0) - (a.bytes || 0)); }
 
 module.exports = { formatBytes, clamp, healthScore, parseMeminfo, parseCpuStat, cpuPercent,
   parseDf, parseSystemctlUnits, parseUnitFiles, validateUnit, validatePid,
   parseDesktopEntry, desktopEnabled, setDesktopEnabled, cleanRoots, isSafeCleanTarget,
-  parseProcStat, parseJournalUsage, sortBySizeDesc };
+  parseProcStat, parseJournalUsage, sortBySizeDesc, hasOverlappingPaths };

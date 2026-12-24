@@ -1,6 +1,6 @@
 # SystemForge User Guide
 
-Version 1.0.1. Download: https://github.com/ARJ-CODEX/systemforge/releases
+Version 1.0.2. Download: https://github.com/ARJ-CODEX/systemforge/releases
 
 SystemForge by A.R.J is a native Ubuntu/Linux desktop application for system
 health, safe cleaning, disk analysis, services, startup applications,
@@ -42,8 +42,10 @@ as needed; emptying trash is permanent.
 ## Disk
 
 Home folders ranked by size plus the largest files, measured by the bundled
-Rust scanner (Node fallback if unavailable). Symbolic links are never
-followed. This view is read-only.
+Rust scanner. If the scanner is unavailable, folder sizes use a Node
+fallback and the largest-file list reports that it is unavailable instead
+of showing an empty list. Symbolic links are never followed. This view is
+read-only.
 
 ## Services
 

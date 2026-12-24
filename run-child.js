@@ -18,6 +18,7 @@
    without it the runner degrades to process-group kill. */
 const { spawn } = require('child_process');
 const fs = require('fs');
+const { StringDecoder } = require('string_decoder');
 
 function parseProcStat(text) {
   const close = String(text).lastIndexOf(')');
@@ -209,9 +210,11 @@ function runChild(cmd, args, opts = {}) {
     // circular require between back-law.js and run-child.js.
     child._arjKillTree = signal => killChildTree(child, signal);
     let timer = null, forceTimer = null, graceTimer = null, pollTimer = null;
+    let initialTrackTimer = null;
     function finish(code, e) {
       if (done) return; done = true;
       clearTimeout(timer); clearTimeout(forceTimer); clearTimeout(graceTimer);
+      clearTimeout(initialTrackTimer);
       clearInterval(pollTimer);
       if (opts.children) opts.children.delete(child);
       resolve({ code, out, err: e || err, truncated, errTruncated, timedOut });
@@ -231,10 +234,23 @@ function runChild(cmd, args, opts = {}) {
       child._arjStdioInodes = captureStdioInodes(child);
       for (const [pid, st] of collectDescendantsFast(child.pid))
         child._arjDescendants.set(pid, st);
+      /* Bound the tracked set on long runs with many short-lived
+         descendants: drop PIDs that no longer exist (or were reused,
+         shown by a changed start time) once the map grows large. */
+      if (child._arjDescendants.size > 512) {
+        for (const [pid, st] of child._arjDescendants) {
+          let alive = false;
+          try {
+            const now = parseProcStat(fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
+            alive = !!now && (!st || now.starttime === st);
+          } catch { alive = false; }
+          if (!alive) child._arjDescendants.delete(pid);
+        }
+      }
     };
     if (pollMs > 0) {
       pollTimer = setInterval(trackDescendants, pollMs);
-      setTimeout(trackDescendants, 50);
+      initialTrackTimer = setTimeout(trackDescendants, 50);
     }
     if (timeoutMs > 0) {
       timer = setTimeout(() => {
@@ -242,13 +258,18 @@ function runChild(cmd, args, opts = {}) {
         killChildTree(child, 'SIGKILL'); // also hard-settles
       }, timeoutMs);
     }
+    /* StringDecoder, not String(chunk): a multi-byte UTF-8 character split
+       across pipe chunks (non-ASCII file names in scanner/journal output)
+       otherwise becomes replacement characters. */
+    const outDecoder = new StringDecoder('utf8');
+    const errDecoder = new StringDecoder('utf8');
     child.stdout.on('data', d => {
-      const s = String(d);
+      const s = outDecoder.write(d);
       if (out.length + s.length <= maxOut) out += s;
       else { out += s.slice(0, Math.max(0, maxOut - out.length)); truncated = true; }
     });
     child.stderr.on('data', d => {
-      const s = String(d);
+      const s = errDecoder.write(d);
       if (err.length + s.length <= maxErr) err += s;
       else { err += s.slice(0, Math.max(0, maxErr - err.length)); errTruncated = true; }
     });
@@ -265,7 +286,12 @@ function runChild(cmd, args, opts = {}) {
         finish(code == null ? -1 : code);
       }, exitGraceMs);
     });
-    child.on('close', code => finish(code == null ? -1 : code));
+    child.on('close', code => {
+      const tailOut = outDecoder.end(), tailErr = errDecoder.end();
+      if (tailOut && out.length < maxOut) out += tailOut.slice(0, maxOut - out.length);
+      if (tailErr && err.length < maxErr) err += tailErr.slice(0, maxErr - err.length);
+      finish(code == null ? -1 : code);
+    });
     if (opts.stdinData != null) {
       child.stdin.on('error', () => {});
       child.stdin.end(opts.stdinData);
