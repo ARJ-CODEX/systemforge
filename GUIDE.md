@@ -1,12 +1,10 @@
 # SystemForge User Guide
 
-Version 1.0.2. Download: https://github.com/ARJ-CODEX/systemforge/releases
+Version 1.0.3. Download: https://github.com/ARJ-CODEX/systemforge/releases
 
 SystemForge by A.R.J is a native Ubuntu/Linux desktop application for system
 health, safe cleaning, disk analysis, services, startup applications,
 processes, journal warnings, and package state.
-Official GitHub: https://github.com/ARJ-CODEX
-
 ## Setup
 
 1. Download the AppImage or .deb release asset.
@@ -95,9 +93,8 @@ libraries through your package manager.
 
 ## Support and Pro
 
-The free version is fully useful. A Pro license-key path and sponsor/crypto
-gateway are prepared but inactive until A.R.J publishes official details; no
-checkout or wallet address is shown before then.
+The free version is fully useful. A Pro license-key path is prepared but
+inactive; no Pro checkout is configured yet. To support A.R.J, tap the coffee icon — it opens the official donate page.
 
 ## Contributor credit
 

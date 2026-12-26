@@ -486,10 +486,10 @@ function viewSupport() {
     <div class="card"><h3>Free</h3><div class="big">SystemForge</div>
       <p class="sub">Health, cleaner, disk, services, startup, processes, logs, and packages are free and fully usable.</p></div>
     <div class="card"><h3>Pro</h3><div class="big">Prepared</div>
-      <p class="sub">License-key activation architecture is reserved. No checkout is active and no wallet address is published yet.</p>
+      <p class="sub">License-key activation architecture is reserved. No Pro checkout is configured yet.</p>
       <button class="btn ghost" id="proBtn">Pro status</button></div>
     <div class="card"><h3>Sponsor</h3><div class="big">A.R.J</div>
-      <p class="sub">Official project home: github.com/ARJ-CODEX. Sponsor and crypto gateway details will appear here only when officially published.</p></div>
+      <p class="sub">To support A.R.J, tap the coffee icon — it opens the official donate page.</p></div>
   </div>`;
   $('#proBtn').onclick = () => toast('Pro is not active yet. The free version stays fully useful.');
 }

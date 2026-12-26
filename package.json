@@ -39,6 +39,8 @@
       "guide.js",
       "icon-192.png",
       "icon-512.png",
+      "arj-home.webp",
+      "arj-donate.webp",
       "LICENSE",
       "GUIDE.md"
     ],
@@ -90,6 +92,6 @@
     "start": "electron .",
     "test": "node --test tests/*.test.mjs"
   },
-  "version": "1.0.2",
+  "version": "1.0.3",
   "desktopName": "SystemForge"
 }

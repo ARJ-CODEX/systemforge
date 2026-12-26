@@ -149,3 +149,46 @@ th,td{overflow-wrap:anywhere}
 .btn{max-width:100%;overflow-wrap:anywhere}
 input[type=search],select{min-width:min(200px,100%);max-width:100%}
 .grid{grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr))}
+
+/* A.R.J links: GitHub, apps home, donate — menu-only (user law):
+   no footer bar in any state; the one icon set + © A.R.J live in
+   the drawer/sidebar footer and #app reclaims the old strip. */
+.arj-links{display:flex;align-items:center;justify-content:center;gap:14px}
+.arj-links a{width:46px;height:46px;flex:none;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#f6d365;background:linear-gradient(160deg,#23232f,#101016);border:1px solid rgba(232,183,58,.55);box-shadow:0 8px 20px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,240,190,.28);transition:transform .18s ease,border-color .18s}
+.arj-links a:hover{transform:translateY(-2px) scale(1.04);border-color:#e01e2b}
+.arj-links a:active{transform:scale(.93)}
+.arj-links svg{width:25px;height:25px;fill:currentColor}
+.arj-links img{width:100%;height:100%;object-fit:cover;display:block}
+.drawer-foot .arj-links{margin:14px 0 2px}
+.arj-copy{margin:5px 0 0;text-align:center;color:#aa9c78;font-size:11px;letter-spacing:.4px}
+#toast,.toast{bottom:26px}
+@media(prefers-reduced-motion:reduce){.arj-links a{transition:none}}
+
+.modal-back{padding-bottom:20px}
+.modal{max-height:calc(100vh - 40px)}
+
+/* Shell is exactly 100vh; #app (sidebar + content scroller) takes
+   the full height — menu-only links, no reserved footer strip.
+   The sidebar nav scrolls in its own area ending above the
+   sidebar footer icons. */
+body{display:flex;flex-direction:column;height:100vh;overflow:hidden}
+#app{flex:1 1 auto;min-height:0;height:auto}
+main{min-height:0}
+#content{flex:1 1 auto;min-height:0;overflow-y:auto}
+#nav{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.drawer-foot{flex:0 0 auto}
+[role="alertdialog"]{padding-bottom:20px!important}
+[role="alertdialog"]>div{max-height:calc(100vh - 40px)!important}
+
+/* One visible A.R.J set: the drawer/sidebar footer icons + © A.R.J,
+   in every state. On desktop the sidebar is always open; toast,
+   modal and back-dialog cards shift into the content area right of
+   the 248px sidebar so nothing overlaps the sidebar icons and the
+   icons overlap nothing. */
+@media(min-width:901px){
+  #toast,.toast{left:calc(50% + 124px);bottom:26px;max-width:min(88vw,calc(100vw - 280px))}
+  .modal-back{padding:20px 20px 20px 268px}
+  .modal{max-height:calc(100vh - 40px)}
+  [role="alertdialog"]{padding:20px 20px 20px 268px!important}
+  [role="alertdialog"]>div{max-height:calc(100vh - 40px)!important}
+}

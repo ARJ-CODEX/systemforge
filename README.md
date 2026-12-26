@@ -5,8 +5,6 @@ Ubuntu system health and care by A.R.J. A native Linux desktop application
 disk analysis powered by a bundled Rust scanner, service and startup
 management, process view, journal warnings, and package state.
 
-Official GitHub: https://github.com/ARJ-CODEX
-
 ![SystemForge overview](docs/screenshot.png)
 
 ## Highlights
@@ -45,6 +43,12 @@ Builds are unsigned; no trusted Linux signing identity is claimed.
 
 See [GUIDE.md](GUIDE.md). The same guide is available inside the app.
 
+## Support and Pro
+
+SystemForge is free to use. A Pro license-key path is prepared, but no Pro
+checkout is configured yet. To support A.R.J, use the coffee icon in the
+app, which opens the official donate page: https://arj-donate.pages.dev.
+
 ## License
 
 Proprietary A.R.J License. See [LICENSE](LICENSE).
@@ -54,6 +58,13 @@ Proprietary A.R.J License. See [LICENSE](LICENSE).
 A verified bug reporter may opt in to be credited by chosen display name and
 GitHub profile as a development contributor. A.R.J remains the owner. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and [CONTRIBUTORS.md](CONTRIBUTORS.md).
+
+## Version 1.0.3 — A.R.J links
+
+The app menu carries the A.R.J link icons — GitHub, the A.R.J apps home and the coffee donate icon — with © A.R.J below them.
+
+Download SystemForge 1.0.3 (AppImage or .deb, Linux x86_64, unsigned) from the official releases page:
+https://github.com/ARJ-CODEX/systemforge/releases — verify your download against the published `SHA256SUMS` before installing.
 
 ## Version 1.0.2 — hardening and reliability
 
