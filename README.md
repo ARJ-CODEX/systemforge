@@ -59,6 +59,16 @@ A verified bug reporter may opt in to be credited by chosen display name and
 GitHub profile as a development contributor. A.R.J remains the owner. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
+## Version 1.0.4 — interface label cleanup
+
+The redundant author label has been removed from the interface. The three
+circular A.R.J link icons (GitHub, A.R.J apps home, and the coffee donate
+icon) remain in the menu footer above © A.R.J. Existing settings and user
+data are preserved.
+
+Download SystemForge 1.0.4 (AppImage or .deb, Linux x86_64, unsigned) from the official releases page:
+https://github.com/ARJ-CODEX/systemforge/releases — verify your download against the published `SHA256SUMS` before installing.
+
 ## Version 1.0.3 — A.R.J links
 
 The app menu carries the A.R.J link icons — GitHub, the A.R.J apps home and the coffee donate icon — with © A.R.J below them.

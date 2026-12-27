@@ -1,6 +1,6 @@
 # SystemForge User Guide
 
-Version 1.0.3. Download: https://github.com/ARJ-CODEX/systemforge/releases
+Version 1.0.4. Download: https://github.com/ARJ-CODEX/systemforge/releases
 
 SystemForge by A.R.J is a native Ubuntu/Linux desktop application for system
 health, safe cleaning, disk analysis, services, startup applications,
